@@ -13,7 +13,7 @@
 #    ⚠️ 因为"允许改几行"是【这一具载体】的事（同 J8 那个容差）。
 #    ⭐ 而且它**必须配一条决策**（在 cmemory/10 里）：为什么是 3 而不是 0。
 
-max_changed_lines: 3
+max_changed_lines: 5
 
 ported:
   - component: core
@@ -44,22 +44,27 @@ ported:
     from: radxa_platform
     commit: fb06d5a
     date: 2026-12-14
-    changed_lines: 0
+    changed_lines: 1
     kind: machine
     license: 未声明
-    note: ⭐ 引脚 · overlay · 内核模块 · 外设胶水 · machine.conf —— 这台机器特有那一堆
+    note: >-
+      ⭐ 引脚 · overlay · 内核模块 · 外设胶水 · machine.conf —— 这台机器特有那一堆
+      ⚠️ 1 行：board/README.md 里指向【上游文档】的链接（`../docs/软件分层-方案.md`）改成纯文本
+      （⭐ radxa 的 docs/ 是【知识】不是【组件】⇒ 没跟着搬 ⇒ 那条链接在消费者里是死的 —— 见 D-008）
   - component: tools
     from: radxa_platform
     commit: fb06d5a
     date: 2026-12-14
-    changed_lines: 3
+    changed_lines: 4
     kind: machine
     license: 未声明
     note: >-
-      ⚠️ 3 行：① check-docs.sh 的「范围」从"脚本上一级"改成"仓库根"（⭐ 不改它就会【假绿】：
+      ⚠️ 4 行：① check-docs.sh 的「范围」从"脚本上一级"改成"仓库根"（⭐ 不改它就会【假绿】：
       从 runtime/ 跑，pathspec 是 cwd 相对的 ⇒ 0 份 ⇒ 而上游那版把 0 报成 ✅）
       ② check-docs.sh 删掉那段有 bug 的 `../../` 归一化（⚠️ 它对两级上跳【误报】）
-      ③ check-refs.sh 同上那条「范围」改动。⭐ 三行都在本文件与 tools/ 的注释里写了 why
+      ③ check-refs.sh 同上那条「范围」改动
+      ④ resource-baseline.sh 里指向【上游文档】的链接改成纯文本（同 board 那条，见 D-008）。
+      ⭐ 四行都在注释里写了 why
   - component: sim
     from: radxa_platform
     commit: fb06d5a
