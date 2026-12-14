@@ -1,0 +1,218 @@
+// HAT 的 i2c3 总线，以及挂在它上面的设备（音频 codec + BMI088 加速度计）
+//
+// ⭐ 文件名以前叫 `rk3566-aic3104` —— 那是它只做音频时的名字。
+//    加上 BMI088 之后就不准了：**这一个 overlay 其实解开的是【一整条总线】**，
+//    而那条总线上现在有三样东西：
+//       0x18  TLV320AIC3104（音频 codec）
+//       0x19  BMI088 accel   ← 2026-11-30 打开
+//       0x68  BMI088 gyro    ← ⚠️ 主线内核没有驱动（见 board/bmi088/）
+//       （0x29 是 ToF，但它由【用户态】驱动，不需要内核节点）
+//
+// ── 这一步在解决什么 ────────────────────────────────────────────
+//   之前这些设备在 i2c 上【一个都不应答】。查下来不是没上电、不是坏了：
+//   ⭐ **是控制器接在了另一对引脚上。**
+//
+//   RK3566 的 i2c3 有两个引脚排法（mux）：
+//     M1（GPIO3_B5/B6，USB-C 旁边）  ← vendor DTB 默认用这个，服务 FUSB302（USB-C PD）
+//     M0（header pins 3/5）          ← HAT 的 codec、BMI088、ToF 都挂【这对】
+//   所以默认情况下，i2c3 的控制器根本没接到 HAT 那对引脚 → codec 当然不应答。
+//
+//   这个 overlay 把 i2c3 换到 M0，并【禁用 fusb302】。
+//
+// ── ⚠️ 代价（必须知道）──────────────────────────────────────────
+//   禁用 fusb302 = 失去 USB-C 的 **PD 协商能力**。
+//   参考实现的实测结论：FUSB302 上电默认已在两条 CC 线上放了 Rd，
+//   所以 PD 的、非 PD 的充电器都仍按默认 5 V 供电，不会掉电。
+//   整机供电本来也走 HAT 的电池；maskrom 刷机是 ROM 代码，不受影响。
+//
+//   ⚠️ 但那是【参考实现的实测】，我们这块板没验过。
+//      如果板子掉电 → 失联 → 退路是：拔卡在 WSL 里把 armbianEnv.txt 里
+//      user_overlays 那行的 rk3566-aic3104 删掉、插回去。
+//
+// ── 参考出处（五步循环的第④步：参考）────────────────────────────
+//   ~/microduck/deploy/audio/i2c3-pihat.dts   +  aic3104-i2c3.dts
+//   把两个合成一个（参考那样拆开是为了支持 hw/bitbang 两种模式，我们只要 hw）。
+//
+//   ⭐ 但【不是照抄】—— 有两处我们自己核过：
+//     1. label 在我们这份 dtb 里确实存在（i2c3 / i2c3m0_xfer / i2s3_2ch）
+//     2. 驱动源码 sha256 和参考实现 DKMS 里那份逐字节相同
+//
+// ── 编译 / 加载 ────────────────────────────────────────────────
+//     dtc -I dts -O dtb -o rk3566-aic3104.dtbo rk3566-aic3104.dts
+//     user_overlays=rk3566-i2c5-m0 rk3566-npu-enable rk3566-aic3104
+//
+// ── 前提：驱动得先装上 ─────────────────────────────────────────
+//     用 board/tlv320aic3x/build.sh 编出的 snd-soc-tlv320aic3x.ko
+//     （Armbian 的内核没编这个驱动，所以是外部模块）
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "radxa,zero-3w", "rockchip,rk3566";
+
+    /* ── ① i2c3 换到 M0 引脚 ──────────────────────────────────
+     * 400 kHz：codec（TLV320AIC3104）和 BMI088 的上限。
+     * VL53L5CX 能跑 1 MHz，但同总线上的另两个不行。
+     * ⚠️ HAT 上只有一对 10k 上拉（R12/R13），线长了上升沿会拉长 ——
+     *    真出现传输不稳，把 clock-frequency 降到 200000 就行。 */
+    fragment@0 {
+        target = <&i2c3>;
+        __overlay__ {
+            status = "okay";
+            clock-frequency = <400000>;
+            pinctrl-names = "default";
+            pinctrl-0 = <&i2c3m0_xfer>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+        };
+    };
+
+    /* ── ② 禁用 fusb302 ───────────────────────────────────────
+     * 它接在我们刚解开的 M1 引脚上；不禁的话它会拿着 HAT 总线上的
+     * 东西去 probe 然后失败。用 target-path 而不是 &fusb302 ——
+     * 因为基础 dtb 没导出这个 label（我们查过）。 */
+    fragment@1 {
+        target-path = "/i2c@fe5c0000/fusb302@22";
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+
+    /* ── ③ 打开 I2S3 ──────────────────────────────────────────── */
+    fragment@2 {
+        target = <&i2s3_2ch>;
+        __overlay__ {
+            status = "okay";
+        };
+    };
+
+    /* ── ④ 给 codec 一个 12 MHz 的主时钟 ────────────────────── */
+    fragment@3 {
+        target-path = "/";
+        __overlay__ {
+            aic3104_mclk: aic3104-mclk {
+                compatible = "fixed-clock";
+                #clock-cells = <0>;
+                clock-frequency = <12000000>;
+            };
+        };
+    };
+
+    /* ── ⑤ codec 节点 @ 0x18 ──────────────────────────────────
+     * ⚠️ compatible 用通用的 "ti,tlv320aic3x"，不是 "ti,tlv320aic3104"。
+     *    两个都能让驱动认上，但通用那个暴露的 mixer 控制集和树莓派上的
+     *    Pi 版 overlay 一致 —— 参考实现的初始化脚本 aic3104-init.sh 是按
+     *    那套写的。跟着走少一个变量。 */
+    fragment@4 {
+        target = <&i2c3>;
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            aic3104_codec: codec@18 {
+                compatible = "ti,tlv320aic3x";
+                reg = <0x18>;
+                #sound-dai-cells = <0>;
+                clocks = <&aic3104_mclk>;
+                clock-names = "mclk";
+                status = "okay";
+            };
+        };
+    };
+
+    /* ── ⑥ BMI088 加速度计 @ 0x19 ─────────────────────────────
+     * ⚠️ 主线内核 v6.1 的 BMI088 驱动【只有 SPI 版】，I2C 绑定是 v6.12 才加的 ——
+     *    所以这个模块是回移编出来的，见 board/bmi088/build.sh。
+     *
+     * ⚠️ compatible 是 `bosch,bmi088-accel`（**连字符**，不是下划线）。
+     *    这个驱动【不需要任何 regulator】，一个 reg 就够了。
+     *
+     * 不写 interrupt：这颗的中断没接，驱动对 irq<=0 是能正常工作的。
+     *
+     * 陀螺仪（0x68）这里【故意不写】—— 主线内核没有它的驱动，
+     * 写了也没人认，反而会让 dmesg 多一条"有不认识的设备"的噪音。 */
+    fragment@5 {
+        target = <&i2c3>;
+        __overlay__ {
+            /* ⚠️ 这两行要写。dtc 校验 `reg` 长度时【不知道 target 是谁】，
+             *    只能拿 overlay 自己的 root 去比 —— 不声明就会警告
+             *    "reg: property has invalid length"。
+             *    （codec 那个 fragment 声明过，所以它不报；这个 fragment 得再写一遍。）*/
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            accel@19 {
+                compatible = "bosch,bmi088-accel";
+                reg = <0x19>;
+            };
+
+            /* ⭐ 陀螺仪 @ 0x68
+             *
+             * BMI088 = 加速度计(BMI085 系) + 陀螺仪(和 BMG160 寄存器兼容) 两颗芯在一封装里。
+             * 主线内核就是用 **bmg160 那个驱动**去认 BMI088 的陀螺仪的。
+             *
+             * ⚠️ 但 v6.1 和 v6.12 的 bmg160 驱动表里【都只有】`bosch,bmg160` 和
+             *    `bosch,bmi055_gyro` —— **没有 `bmi088_gyro`**。
+             * ⭐ 而板上 0x68 读出来的 chip id 是 **0x0F**，正是 BMG160 自己的 id。
+             *    → 所以先**按 bmg160 试**：如果驱动只靠 chip id 认，那就能成；
+             *      如果它还检查别的（比如某些寄存器默认值），就会 probe 失败。
+             *
+             * 这是"试一下比查源码快"的场合：一次重启就知道，
+             * 而查清楚 v6.1 那份驱动的每一步 probe 逻辑要好几个来回。
+             * 先写进来，成了最好；不成就把这一段删掉。 */
+            gyro@68 {
+                compatible = "bosch,bmg160";
+                reg = <0x68>;
+            };
+        };
+    };
+
+    /* ── ⑦ 声卡：把 I2S3 和 codec 接起来 ──────────────────────
+     * ⚠️ 卡名用 "aic3104"（和树莓派那边一致），这样 plughw:aic3104 /
+     *    amixer -c aic3104 在两边都能用。
+     *
+     * ⚠️ system-clock-frequency 钉死 12288000（= 256 × 48000），
+     *    **并且故意不用 mclk-fs** —— 用了 mclk-fs 的话 simple-card 会用
+     *    fs 推导出来的值去覆盖 codec 的 sysclk，而真实 MCLK 是 12 MHz，
+     *    两者对不上会把 codec 的 PLL 带偏。 */
+    fragment@6 {
+        target-path = "/";
+        __overlay__ {
+            sound-aic3104 {
+                compatible = "simple-audio-card";
+                simple-audio-card,name = "aic3104";
+                simple-audio-card,format = "i2s";
+                simple-audio-card,bitclock-master = <&pihat_cpu_dai>;
+                simple-audio-card,frame-master = <&pihat_cpu_dai>;
+
+                /* ⭐⭐ 这两行是【mic 能不能工作】的关键，参考实现里没有。
+                 *
+                 * 为什么需要：codec 驱动里 MICBIAS 是个 DAPM 的 SUPPLY 部件
+                 * （SND_SOC_DAPM_SUPPLY("Mic Bias", MICBIAS_CTRL, 6, ...)），
+                 * 而【它一条路由都没有】—— 没有部件依赖它，DAPM 就永远不给它上电。
+                 *
+                 * 实测证据：录音时整条链路（Capture/MIC3R/Right PGA/Right ADC）
+                 * 全 On，唯独 "Mic Bias: Off  in 0 out 0" —— out 0 就是"没有输出连接"。
+                 * 而驻极体 mic 没有偏置电压就输出不了信号。
+                 *
+                 * 补法就是 ASoC 机器驱动的标准做法：声明一个 mic 部件，让它依赖 MICBIAS。
+                 *   "Mic", "Mic Bias"  → 让 MICBIAS 有了依赖 → 录音时会上电
+                 *   "MIC3R", "Mic"     → 让 codec 的输入脚挂到这个部件上
+                 */
+                simple-audio-card,widgets = "Microphone", "Mic";
+                simple-audio-card,routing = "Mic",   "Mic Bias",
+                                            "MIC3R", "Mic";
+
+                pihat_cpu_dai: simple-audio-card,cpu {
+                    sound-dai = <&i2s3_2ch>;
+                    system-clock-frequency = <12288000>;
+                };
+
+                simple-audio-card,codec {
+                    sound-dai = <&aic3104_codec>;
+                };
+            };
+        };
+    };
+};

@@ -1,19 +1,78 @@
-# SuperDuck · 移植台账（**数据** —— 格式由平台定，见同目录的 README.md）
+# SuperDuck · 移植台账（**数据** —— 格式由平台定，见同目录 README.md）
 #
-# ⭐ 为什么是数据不是散文：平台的判据要**把 `changed_lines` 加起来**（C4：「新代码 ≤ N 行」）——
-#    ⛔ 一行散文算不出数来。
+# ⭐ 它记的是"**我从哪拿的、改了什么**"。⛔ 散文算不出数来，所以是数据。
 #
-# ⚠️ 现在还**空着**：一件都还没移植（⛔ 时机是"平台那边有东西可拿 + 前置齐了"）。
-# ⭐ 而它空着的时候，C4 给的数是 **0 行** —— 那是真的，不是"没查"。
+# ⚠️ 三列的说清（其余见 README）：
+#   · `changed_lines`＝⭐ **我改过几行**。⛔ **0 是常态，不是荣誉**；改得多就是分叉的前兆
+#   · `kind`＝⭐ **换一块板 / 换一颗芯片，这一件要不要改？**
+#        改 ⇒ `machine`（这台机器特有的）· 不改 ⇒ `generic`（通用的）
+#     ⭐ 这一列是**"消费者 ≠ 平台"那条界线唯一能留住的地方**（用户 2026-12-14 点头加的）
+#   · `license`＝⚠️ radxa_platform 顶层**没有 LICENSE 文件** ⇒ 如实写「未声明」
+#
+# ⭐ 最上面那个 `max_changed_lines`＝**本仓库自己声明的上限**（平台的 C4 会读它）——
+#    ⚠️ 因为"允许改几行"是【这一具载体】的事（同 J8 那个容差）。
+#    ⭐ 而且它**必须配一条决策**（在 cmemory/10 里）：为什么是 3 而不是 0。
 
-ported: []
-# 一件长这样（⛔ 别照抄下面这段，它是注释里的例子）：
-#
-# ported:
-#   - component: robotd            # 组件名
-#     from: radxa_platform         # 从哪个平台拿的
-#     commit: fb06d5a              # 哪个版本（⭐ 没有它，下次就跟不上平台）
-#     date: 2026-12-15             # 什么时候拿的
-#     changed_lines: 2             # ⭐ **我改过几行**（0 = 照抄；⛔ 改得多就是分叉了）
-#     license: Apache-2.0          # ⚠️ 许可要记（上游那份 3D 模型是 CC BY-NC-SA 4.0，非商用）
-#     note: 改了 import 路径 + 一处日志文案
+max_changed_lines: 3
+
+ported:
+  - component: core
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: generic
+    license: 未声明
+    note: radxa 自己那条判据是"换设备、换平台都不改" ⇒ 通用
+  - component: device
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: machine
+    license: 未声明
+    note: 飞特协议 + 寄存器 + 假躯体 —— "换舵机品牌/换传感器"才改 ⇒ 绑在这一类硬件上
+  - component: services
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: generic
+    license: 未声明
+    note: robotd / webd / servoprobe —— 把 core+device 组装成能跑的东西；⚠️ 板级路径走 machine.conf
+  - component: board
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: machine
+    license: 未声明
+    note: ⭐ 引脚 · overlay · 内核模块 · 外设胶水 · machine.conf —— 这台机器特有那一堆
+  - component: tools
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 3
+    kind: machine
+    license: 未声明
+    note: >-
+      ⚠️ 3 行：① check-docs.sh 的「范围」从"脚本上一级"改成"仓库根"（⭐ 不改它就会【假绿】：
+      从 runtime/ 跑，pathspec 是 cwd 相对的 ⇒ 0 份 ⇒ 而上游那版把 0 报成 ✅）
+      ② check-docs.sh 删掉那段有 bug 的 `../../` 归一化（⚠️ 它对两级上跳【误报】）
+      ③ check-refs.sh 同上那条「范围」改动。⭐ 三行都在本文件与 tools/ 的注释里写了 why
+  - component: sim
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: generic
+    license: 未声明
+    note: 控制环仿真（倒立摆）—— 与板子无关
+  - component: build
+    from: radxa_platform
+    commit: fb06d5a
+    date: 2026-12-14
+    changed_lines: 0
+    kind: machine
+    license: 未声明
+    note: Cargo.toml/lock · Makefile · VERSION · env.sh · .gitignore（⚠️ Makefile 里的 image/deploy/verify 是这块板的）
