@@ -1,0 +1,180 @@
+# SuperDuck · body.yaml
+#
+# ⭐ 这份是【值】：**一个具体物理载体**的事实（消费者的东西，不归平台）。
+# ⭐ 它的【形状】由平台定 —— `~/train_platform/bodies/README.md`（那份是 schema 的拥有者）。
+#
+# ⚠️ 判据这样跑（平台读消费者，是唯一允许的那条"引用"边）：
+#     cd ~/train_platform && make check-body \
+#         BODY=~/SuperDuck/body.yaml WIRE=~/microduck/duck-ipc-proto/src/lib.rs
+#
+# ⭐ **每一个值都带 `src`（出处）** —— 没有出处的值，本判据抓不到它假（它只查"在不在"），
+#    所以出处是**给人核**的：见 bodies/README.md §三 那张表。
+#
+# ⚠️ 最后核对 2026-12-14 · 置信度：**mixed** —— 详见文件末尾的 `unverified` 和 `conflicts`。
+
+consumer: SuperDuck
+body_id: openmicroduck_v2
+struct_version: v2              # OpenMicroDuck 的结构版本（V1→V2 改过钣金/风扇/脚贴）
+src: "OpenMicroDuck 的 docs/structure.md（本仓库的硬件就是照它做的）"
+
+contract:
+  obs: 61                       # gyro3 + gravity3 + joint_pos14 + joint_vel14 + last_action14 + cmd13
+  action: 14                    # 15 个关节 − mouth
+  hz: 50
+  policy_excludes: [mouth]      # ⭐ 嘴【不进策略】，由 runtime 单独驱动（robot.mouth）
+  src: "microduck_rl/README.md · duck-control/src/obs.rs(OBS_LEN=61) · OpenMicroDuck/docs/architecture.md §1.2（三处一致）"
+
+# ⭐ 关节表：顺序**就是线协议**（JOINT_NAMES）—— 名字逐字如上，⛔ 不能改一个字符
+joints:
+  - name: left_hip_yaw
+    servo_id: 20                # ⚠️ 三组 ID 的归属【两处证据矛盾】—— 见文件末尾 conflicts
+    sign: +1                    # ⚠️ 没实测
+    zero_deg: 0.0               # ⚠️ 没实测（装配时的实物事实）
+    limit_deg: [-90.0, 90.0]    # ⚠️ 没实测（EEPROM 9–12 只读到 0..4095 原始值）
+    policy_index: 0
+    src: "名字←duck-ipc-proto:247 · 零位←OpenMicroDuck policies/README 的 HOME 帧（该关节 0°）· 其余待实测"
+  - name: left_hip_roll
+    servo_id: 21
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-45.0, 45.0]
+    policy_index: 1
+    src: "名字←duck-ipc-proto:247 · HOME 帧 −5.0°（见 runtime.home_deg）· 其余待实测"
+  - name: left_hip_pitch
+    servo_id: 22
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-90.0, 90.0]
+    policy_index: 2
+    src: "名字←duck-ipc-proto:247 · HOME 帧 −26.2° · 其余待实测"
+  - name: left_knee
+    servo_id: 23
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-10.0, 130.0]
+    policy_index: 3
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: left_ankle
+    servo_id: 24
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-60.0, 60.0]
+    policy_index: 4
+    src: "名字←duck-ipc-proto:247 · HOME 帧 +26.0° · 其余待实测"
+  - name: neck_pitch
+    servo_id: 30
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-45.0, 60.0]
+    policy_index: 5
+    src: "名字←duck-ipc-proto:247 · HOME 帧 +20.0° · 其余待实测"
+  - name: head_pitch
+    servo_id: 31
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-45.0, 60.0]
+    policy_index: 6
+    src: "名字←duck-ipc-proto:247 · HOME 帧 +20.0° · 其余待实测"
+  - name: head_yaw
+    servo_id: 32
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-60.0, 60.0]
+    policy_index: 7
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: head_roll
+    servo_id: 33
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-45.0, 45.0]
+    policy_index: 8
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: mouth
+    servo_id: 34
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [0.0, 60.0]
+    policy_index: null          # ⭐ 不进策略（见 contract.policy_excludes）
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: right_hip_yaw
+    servo_id: 10
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-90.0, 90.0]
+    policy_index: 9
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: right_hip_roll
+    servo_id: 11
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-45.0, 45.0]
+    policy_index: 10
+    src: "名字←duck-ipc-proto:247 · HOME 帧 +5.0°（右腿镜像）· 其余待实测"
+  - name: right_hip_pitch
+    servo_id: 12
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-90.0, 90.0]
+    policy_index: 11
+    src: "名字←duck-ipc-proto:247 · HOME 帧 +26.2° · 其余待实测"
+  - name: right_knee
+    servo_id: 13
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-10.0, 130.0]
+    policy_index: 12
+    src: "名字←duck-ipc-proto:247 · HOME 帧 0.0° · 其余待实测"
+  - name: right_ankle
+    servo_id: 14
+    sign: +1
+    zero_deg: 0.0
+    limit_deg: [-60.0, 60.0]
+    policy_index: 13
+    src: "名字←duck-ipc-proto:247 · HOME 帧 −26.0° · 其余待实测"
+
+actuators:
+  model: HD1910                 # 结构同 HL2909 也兼容
+  protocol: feetech
+  baud: 1000000                 # 🧪 试过 115200 ⇒ 0 字节
+  registers: {model: "3-4", id: 5, baud_idx: 6, limits: "9-12", zero_offset: "31-32", mode: 33,
+              torque_enable: 40, goal_pos: "42-43", feedback_block: 56, volts: 62, temp: 63}
+  src: "radxa_platform/cmemory/06-舵机总线.md（🧪 逐寄存器实测过）· 型号 0x1F0A"
+
+runtime:
+  variant: open_microduck       # robotd 的开关：HD1910 + IMU 在舵机总线（或 I²C）
+  gain: 6
+  home_deg: [0.0, -5.0, -26.2, 0.0, 26.0, 20.0, 20.0, 0.0, 0.0, 0.0, 0.0, 5.0, 26.2, 0.0, -26.0]
+  action_scale: 0.7
+  stand_on_zero_command: true
+  src: "home_deg ← microduck/deploy/robotd.toml 的 home 表（🎯 与 body_server.py 的 HOME_POSE 弧度值逐项对上，两处独立来源一致）· gain/scale ← OpenMicroDuck policies/README 的部署参数表（robotd 0.13.3）"
+
+# ⭐ 引用，⛔ 不复制（几何在别处、工具表也还没定）
+sim:
+  mjcf: ~/work/microduck_rl/src/mjlab_microduck/robot/microduck/robot_groundcontact.xml
+  note: "⛔ 本工程不复制它 —— 那是训练侧的东西（XDG 改这里要连带改那边的 MJCF）"
+scenario:
+  tools: []
+  note: "⚠️ 还没定：这台身体能做什么（大脑边的工具表）"
+
+# ───────────────────────────────────────────────────────────────
+# ⭐ 下面两节是**这份契约现在的真实状态** —— 判据直接读它们（J5/J6）
+# ───────────────────────────────────────────────────────────────
+
+# ⚠️ 还没实测的（⇒ 判据退出码 3：「判据还没成立」，⭐ 这一串就是上真机前要补的清单）
+unverified:
+  - "joints[*].sign（15 个）—— 唯一来源是实机：给一个关节 ±δ，看它在仿真与真机上转向是否同号"
+  - "joints[*].zero_deg（15 个）—— 那是装配时'把舵机转到中位 2048'那一刻的**实物事实**，不是算出来的"
+  - "joints[*].limit_deg（15 个）—— EEPROM 9–12 只读到 0..4095 的原始值，还没折算成度"
+  - "actuators 的机械适配（HD1910 拆掉副舵盘后是**突起**的，XL330 是**凹**的 ⇒ 结构为此改过）—— 本工程只记参数，结构事实在硬件侧"
+  - "scenario.tools —— 这台身体能做什么（大脑边的工具表）还没定"
+
+# ⚔️ 两处证据**矛盾**（⇒ 判据退出码 1：现在的契约是坏的，⛔ 不许拿它生成产物）
+conflicts:
+  - field: "joints[*].servo_id —— 三组 ID（10–14 / 20–24 / 30–34）各是哪条腿 / 哪个头"
+    a:
+      src: "~/microduck/deploy/robotd.toml 的 home 表注释（配置默认值）"
+      value: "10–14 右腿 · 20–24 左腿 · 30–34 颈头嘴"
+    b:
+      src: "~/radxa_platform/cmemory/06-舵机总线.md（🧪 实测扫到的 ID，但'哪条腿'那半可能是推断）"
+      value: "10–14 左腿 · 20–24 颈头嘴 · 30–34 右腿"
+    settled_by: "⭐ 只有人能解 —— 给某一台舵机发一个已知角度，看**哪条腿动**（= FanGe 的 direction-check 那一族）。⚠️ 这条要走完，否则 S2 的方向判据无从谈起"
