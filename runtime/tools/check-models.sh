@@ -37,8 +37,12 @@ cd "$(dirname "$0")/.." || exit 2
 #    ⇒ **宁窄不滥**：只从"型号**本来就该在**的那几处"反推，**盲区如实写在下面** ✓
 #      （盲区里那些，靠人 + board/README 三·六 的判据兜）
 MODELS=$( {
-    # ① machine.conf 里的型号（服务行 + 事实行都看）
-    grep -oE '[a-z0-9]+[-_][a-z0-9]+' board/machine.conf 2>/dev/null
+    # ① machine.conf 里的型号（服务行 + 事实行都看）——
+    #    ⭐ **底层那份 + 各叠加**（[D-051]）：走 `--raw-files`，⛔ 不硬编码路径 ——
+    #    消费者那份叠加里的型号**也该算进这张表**，否则"型号越层"在他们那儿就抓不到 ✓
+    for f in $(sh tools/machine-get.sh --raw-files 2>/dev/null); do
+        [ -f "$f" ] && grep -oE '[a-z0-9]+[-_][a-z0-9]+' "$f" 2>/dev/null
+    done
     # ② board/<设备>/ 的**文件名**（board/README 说允许："名字说得清就行"）
     ls board/*/ 2>/dev/null
     # ③ 内核模块名（.ko）—— 那是内核给的型号

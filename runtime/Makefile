@@ -58,43 +58,75 @@ help:  ## 显示所有命令
 
 check:  ## 全部检查（九段）：工具链 · 测试 · 脚本语法（shell+python+面板） · 可移植性 · 分层 · 文档 · 引号 · 型号 · 跨节指代（CI 跑的就是这个）
 	@echo "== 工具链自检 =="
-	@sh tools/selfcheck.sh
+	@V="$(V)" sh tools/run-judge.sh "工具链自检" sh tools/selfcheck.sh
 	@echo
 	@echo "== Rust 测试（宿主机，不上板）=="
-	@$(MAKE) --no-print-directory test
+	@V="$(V)" sh tools/run-judge.sh "Rust 测试" $(MAKE) -s --no-print-directory test
 	@echo
 	@echo "== 脚本语法（shell + python）=="
-	@bad=0; for f in $$(git ls-files '*.sh' '*.c' 2>/dev/null | grep -v '\.c$$'); do \
-	   if head -1 "$$f" | grep -q '^#!.*bash'; then bash -n "$$f" || bad=1; else sh -n "$$f" || bad=1; fi; \
-	 done; [ $$bad = 0 ] && echo "  全部语法 OK" || { echo "  ⚠️ 有语法错误"; exit 1; }
-	@echo "  ── python（工具与仿真那批 .py）──"
-	@python3 -m py_compile $$(git ls-files '*.py'); rc=$$?; rm -rf __pycache__ tools/__pycache__ sim/__pycache__; \
-	 [ $$rc = 0 ] && echo "  语法 OK" || { echo "  ⚠️ 有语法错误"; exit 1; }
+# ⭐⭐ 取文件的方式**必须看得见【工作区】**，⛔ 不是"已跟踪的" —— [D-050] ② · 2026-12-16
+#   🧪 实测：`git ls-files`（只列索引）⇒ **未跟踪的 `.sh`/`.py` 对这一段是隐形的** ✗ ——
+#      往 tools/ 放一个**语法错**的文件，未跟踪时这一段照打"全部语法 OK"；
+#      **`git add` 之后**（同一个文件）当场报 SyntaxError ✓
+#   ⭐ 修法：`--cached --others --exclude-standard` —— **只是"去看"未跟踪的文件** ✓，
+#      ⛔ 不是"有未跟踪的文件就判红"（那会把"刚写完、还没 add"这个**正常状态**当成坏 ✗ ·
+#      🔁 一句准则：**「让判据看得见」和「逼人先 add」不是同一件事** —— 前者不需要纪律 ✓）
+	@bad=0; n=0; for f in $$(git ls-files --cached --others --exclude-standard '*.sh' 2>/dev/null); do \
+	   n=$$((n+1)); if head -1 "$$f" | grep -q '^#!.*bash'; then bash -n "$$f" || bad=1; else sh -n "$$f" || bad=1; fi; \
+	 done; [ $$bad = 0 ] && echo "  全部语法 OK —— ⭐ **这 $$n 个 .sh**（工作区里的，⛔ 不含 .gitignore 里的）" || { echo "  ⚠️ 有语法错误"; exit 1; }
+# ⭐⭐ **把"它管到哪儿"写进那一句本身**（2026-12-16 定的正向规矩 · 见 01-准则）——
+#    🧪 这里原来写的是「python（**工具与仿真那批** .py）」⇒ ⚠️ **那是个假标签**：
+#       它实际扫的是**工作区里所有 .py**（🧪 现在 10 个）⇒ 标签只描述了其中一批 ✗
+#    （🔁 对面 12-16 在**他们**仓里撞到同一形状的**重度版**：那个目标标题写"本仓库自己的脚本"，
+#      而实测 48 个 .sh **全在 runtime/ 下**（= 上游的）⇒ 99% 在查上游 ✗ ⇒ 标签把理解带歪了好几轮 ✓）
+	@echo "  ── python（工作区里所有 .py —— ⭐ 未跟踪、但没被 gitignore 的也查）──"
+# ⭐ 用 **`ast.parse`**（纯解析）而不是 `py_compile`：后者会**写 `__pycache__`** ⇒
+#    原先那句 `rm -rf __pycache__ …` 是在**善后** —— ⭐ "干完活还要善后"本身就是选错了工具的信号 ✓
+	@files="$$(git ls-files --cached --others --exclude-standard '*.py')"; n=$$(printf '%s\n' $$files | grep -c .); \
+	 python3 -c "import ast,sys;[ast.parse(open(f,encoding='utf-8').read(),f) for f in sys.argv[1:]]" $$files \
+	   && echo "  语法 OK —— ⭐ **这 $$n 个 .py**（工作区里的，⛔ 不含 .gitignore 里的）" \
+	   || { echo "  ⚠️ 有语法错误"; exit 1; }
 	@echo "  ── 面板那行状态（六种回话各走一遍，脱机）──"
 	@python3 tools/test-trace-view.py || exit 1
 	@sh tools/check-shell.sh || exit 1
 	@echo
 	@echo "== 可移植性体检（事实【可不可覆盖】）=="
-	@out=$$(sh tools/check-portability.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -12; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "可移植性体检" sh tools/check-portability.sh
+# ⭐ 上面这条（以及下面各段）走 **统一入口** `tools/run-judge.sh`：
+#    默认**一行摘要**（= 该段自己最后那句 ✅）；失败 / `V=1` 才打全文 ——
+#    🧪 起因：`make check` 的输出 **162 行里 85 行（52%）是解释性文字**，而每次开工都要读 ✗ [D-052]
 	@echo
 	@echo "== 分层体检（事实【该不该在这一层】）=="
-	@out=$$(sh tools/check-layers.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -22; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "分层体检" sh tools/check-layers.sh
 	@echo
 	@echo "== 文档体检（索引指向的文件真的存在吗）=="
-	@out=$$(sh tools/check-docs.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -12; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "文档体检" sh tools/check-docs.sh
 	@echo
 	@echo "== 引号体检（双引号里的反引号会被当命令执行）=="
-	@out=$$(sh tools/check-quotes.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -10; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "引号体检" sh tools/check-quotes.sh
 	@echo
 	@echo "== 型号体检（型号只许出现在【机器那一层】）=="
-	@out=$$(sh tools/check-models.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -14; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "型号体检" sh tools/check-models.sh
 	@echo
 	@echo "== 跨节指代体检（引用的节在本文件里吗）=="
-	@out=$$(sh tools/check-refs.sh 2>&1); rc=$$?; printf %s\n "$$out" | tail -12; exit $$rc
+	@V="$(V)" sh tools/run-judge.sh "跨节指代体检" sh tools/check-refs.sh
+	@echo
+	@echo "== ⭐ 现在的事实（**提示**，⛔ 不是判据 —— 所以它永远不会把 check 染红）=="
+	@FAST=1 sh tools/where.sh || true
+# ⚠️ `FAST=1` = **不 ssh**（板上跑的是哪张那行就不打了，要看跑 `make where` ✓）——
+#    🧪 为什么还要它：**一次 ssh 要 4–6 秒**（⚠️ 那条 `UseDNS` 的"修法"是**我量错的**：
+#    加了它 ssh 反而**直接失败**、失败被吞 ⇒ 我把它误读成"变快了" ✗✗ —— 真因**还没找到** ✓）
+#    ⇒ 在真因解决之前，开工自检**不能**被它拖成 8 秒 ✓（[D-052] 记着这件事的来龙去脉 ✓）
+# ⭐ 上面那行是 [D-052] 第 2 项：**该烧哪张卡 / 板上跑的是哪张 / 主机密钥指纹 / 机器名**
+#    这些**能推出来的事实**以前在 `cmemory/` 里被**手抄 2–4 处** ✗ ⇒ 现在从磁盘现推，
+#    读点只留指针 ⇒ "每处都可能单独过期"那个洞关掉 ✓
+# ⚠️ ⛔ **别给它退出码**（给了就会"永久红" ✗）；也 ⛔ 别让它联网等待 —— 它先 ping（1 秒）✓
 
 test:  ## 跑所有 Rust 测试（宿主机上，不用板子）
 	@command -v cargo >/dev/null || { echo "  ❌ 找不到 cargo —— 先 source env.sh（见 CLAUDE.md「环境速用」）"; exit 1; }
 	@set -o pipefail; cargo test --workspace 2>&1 | grep -E '^(running|test result)' | paste - -
+	@echo "  ✅ Rust 测试：全部通过（⚠️ 一条不过这段就红 —— 上面那条管道会让配方非零退出 ✓）"
+# ⭐ 最后那句 ✅ 是给 `tools/run-judge.sh` 当**摘要**用的（它取"该段自己最后一句 ✅" ✓ [D-052]）
 
 build:  ## 交叉编译板上二进制（清单从 workspace 成员反推，见 BOARD_PKGS）
 	@echo "== 从 workspace 根编（产物在根 target/）· 目标：$(BOARD_PKGS)=="
@@ -102,6 +134,9 @@ build:  ## 交叉编译板上二进制（清单从 workspace 成员反推，见 
 	@for p in $(BOARD_PKGS); do \
 	    [ -f target/$(OUTDIR)/release/$$p ] && ls -l target/$(OUTDIR)/release/$$p; \
 	done; true
+
+where:  ## ⭐ 现在的事实：该烧哪张卡 · 板上跑的是哪张 · 主机密钥指纹 · 机器名（**提示**，⛔ 不是判据）
+	@sh tools/where.sh || true
 
 version:  ## 这个仓库现在是什么版本（VERSION + git 状态）
 	@printf '  VERSION : %s\n' "$$(head -1 VERSION)"
@@ -161,7 +196,11 @@ panel-uninstall:  ## 卸掉自起（退回 make panel 手动起）
 resource:  ## ⭐ 一张卡的**资源基线**：CPU/内存/唤醒/中断/SD 写/温度/频率（make resource [SECS=30] [JSON=1]）
 # ⚠️ **它不量功耗**（那要 PPK 硬件）—— 功耗那一栏留空，⛔ 不编数
 # ⭐ 要"某个模块自己的账"：拿这张卡减掉 `base` 那张卡的数（见 docs/场景搭建-原则.md）
-	@sh tools/resource-baseline.sh $(if $(SECS),--secs=$(SECS),) $(if $(JSON),--json,) $(BOARD)
+	@sh tools/resource-baseline.sh $(if $(SECS),--secs=$(SECS),) $(if $(JSON),--json,) $(BOARD); \
+	 rc=$$?; if [ $$rc -ne 0 ]; then echo "  ⚠️ 退出码 = $$rc —— ⭐ 3 =「**没测**」（板子问不到 / 量不到），⛔ 不是「坏了」（见 01-准则「判据的分档」）" >&2; fi; \
+	 exit $$rc
+# ⭐ 上面那两行为什么在：⚠️ **GNU make 一遇配方失败就返 2** ⇒ 脚本那个 `3` 过 make 就**压平**了 ✗
+#    ⇒ 把**真码打在脸上**（[D-050] 的甲案 ✓）· ⭐ 要那个分档给机器看，就**直调脚本** ✓
 
 log:  ## 取板上日志：make log [SRC=journal] [U=robotd] [M=warning] [OUT=文件]
 # ⚠️ 默认 `SRC=syslog` = **网页那个日志页的同一个源**；

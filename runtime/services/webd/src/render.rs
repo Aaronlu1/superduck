@@ -8,13 +8,6 @@ use crate::*;
 // ── 渲染器 ──────────────────────────────────────────────────────
 /// ⚠️ CSS 用 const + push_str 拼，**不用 format!** —— CSS 里 `{}` 太多，
 ///    走 format! 就得把每个大括号写成 `{{ }}`，改一次错一次。
-/// ⭐ **平台上的硬件主控**（板子）—— 现在只有一块；以后加更多就往上加。
-///    指示灯标出**当前正在跑的这一块** ✓（"当前用的是它"，而不是再写一句"正常"）
-pub(crate) struct Board {
-    pub name: &'static str,
-    pub active: bool,
-}
-pub(crate) const BOARDS: &[Board] = &[Board { name: "Radxa Zero 3w", active: true }];
 
 /// ⭐ **Logo**：内联 SVG —— ⛔ **不引外部资源**（这个页面永远是"一个 HTML ✓"，
 ///    而且板子上不一定有网）。画的是一块**带引脚的板子**：一眼看出"这是硬件平台"。
@@ -304,24 +297,25 @@ pub(crate) const JS: &str = r#"
 ///   ⇒ 页面加载后第一次轮询（5 秒）**就把日志块整个抹掉**（不是"闪"，是**没了**）。
 ///   ⇒ 要么让 api 也回日志（每 5 秒白传 200 行 ✗ 那是当初特意避开的），
 ///     要么**把它放到刷新区外面** ← 选了这条（日志本来也不需要自己刷）。
-///   🔁 同 [D-030](../../cmemory/10-决策日志.md)：**`#live` 里装什么，那个 api 就回什么**；
+///   🔁 同 [D-030](../../../cmemory/10-决策日志.md)：**`#live` 里装什么，那个 api 就回什么**；
+///      ⚠️ 这条路径原来写少了一级（`../../cmemory` ⇒ 解析成 `services/cmemory` ✗ 不存在）——
+///      🧪 2026-12-16 把判据的扫描面放宽到【代码注释】之后，它当场被翻出来 ✓
 ///      而"有状态的 DOM"（折叠块、滚动位置）**最好根本不在刷新区里**。
 pub(crate) fn page_shell(mode: Mode, inner: &str, extra: &str) -> String {
     let host = html_escape(&read_trim("/etc/hostname"));
     let kern = html_escape(&read_trim("/proc/sys/kernel/osrelease"));
-    // ⭐ **副标题 = 硬件主控**：以后会有更多块 —— 加一块就往上加一行 ✓
+    // ⭐ **副标题 = 硬件主控**。名字**从卡里读**（`/etc/radxa-platform-release` 的 `NAME`，
+    //    值来自 board/machine.conf 的 `machine.name`）—— ⛔ 不再写死板名（[D-049]）：
+    //    🧪 原先这里是 `BOARDS` 常量写死的 `"Radxa Zero 3w"` ⇒ 消费者装上去，页面上写着**别人的板名** ✗
     //    指示灯标出**当前正在跑的这一块** ✓（"当前用的是它"，而不是再写一句"正常"）
-    let boards: String = BOARDS
-        .iter()
-        .map(|b| {
-            format!(
-                "<span class=\"b{on}\"><span class=\"live{on}\"></span>{name}</span>",
-                on = if b.active { " on" } else { "" },
-                name = html_escape(b.name)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("");
+    //    ⚠️ 读不到那个名字 ⇒ 那一行**不出现**（⛔ 不编一个名字出来 —— 同 card_version 那条 ✓）
+    let boards: String = match card_name() {
+        Some(n) => format!(
+            "<span class=\"b on\"><span class=\"live on\"></span>{}</span>",
+            html_escape(&n)
+        ),
+        None => String::new(),
+    };
     // ⚠️ `Static`/`Link` 的 api 是**空串** —— 下面会**整个省掉 `data-api` 属性**
     //    （不能写成 `data-api=""`：那是个"有值但为空"的属性，JS 那边判不出来）。
     let (nav, api) = match mode {

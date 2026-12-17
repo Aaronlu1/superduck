@@ -77,17 +77,41 @@ MNT=""
 #    漏一处就"烧出来的卡少东西、老卡上还看不出来"。
 MACHINE="$ROOT/board/machine.conf"
 [ -f "$MACHINE" ] || { echo "❌ 缺 $MACHINE" >&2; exit 2; }
-conf_get() { sed -n "s/^$1 *= *//p" "$MACHINE" | head -1; }
+# ⭐⭐ **消费者的值可以【盖】在上面**（[D-050] · 回传单第 2 轮 §三）——
+#    ⚠️ 为什么要这一层：消费者的机器事实（`machine.name` 之类）**⛔ 不能落在 `runtime/` 里面**，
+#       否则"`runtime/` 是逐字快照"那条（R 判据 = **差 0**）每次重移植都要重改一遍 ✗
+#    ⭐ 形状**照自己已有的那套**：systemd 的 drop-in —— **按文件名字典序叠加，后读的赢** ✓
+#    ⚠️ 默认那个目录**不在本仓库里**（`board/machine.d/` 通常是空的）⇒ 本仓行为**一字不变** ✓
+#    ⛔ 读不到就当没有 —— **不报错**（本仓库自己跑时本来就没有它 ✓）
+#    ⚠️ **只在这一层生效**（`make image`）：别的读 machine.conf 的地方（`make-scenario` 等）
+#       这一轮**还没接**——见 [D-050] 的"没做"那一栏 ✓
+#    ⚠️⚠️ **`make image` 是经 `sudo` 跑的** —— 而 `sudo` 默认**重置环境** ⇒ 环境变量**传不进去** ✗
+#    ⇒ ⭐ 所以它**也能从一个指针文件读**（`cache/machine.d.path` 里写一行路径 —— 那在 gitignore 里 ✓，
+#       而且穿 sudo 没问题 ✓）。两种给法都行：环境变量（直调脚本时）· 指针文件（经 make 时）✓
+# ⭐⭐ **叠加那一套已经抽成共用工具了**（[D-051]）—— 见 `tools/machine-get.sh`：
+#    ⇒ 这里（以及 `make-scenario.sh` · `check-layers.sh` · `check-models.sh` · `board-key.sh`）
+#      **都走它** —— ⛔ 各读各的写法会让"**哪些读到了叠加、哪些没有**"变成一处一处的坑 ✗
+#      🧪 对面 12-16 量过：光把叠加加在**这里**，只覆盖 `conf_get` 的那 **5 个键**；
+#        而"**服务行的环境变量列**"（`ROBOTD_SERVO_IDS` 就在那儿）走的是**另一条路**
+#        ⇒ ⭐ 那条路也得走共用工具，否则消费者**还得改 `runtime/` 里的那一行** ✗
+conf_get() { sh "$ROOT/tools/machine-get.sh" "$1"; }
 
 # 内核自带的 overlay。⚠️ 写【完整文件名】不含 .dtbo ——
 #   Armbian 里没有 rk35xx- 前缀的文件，overlay_prefix 实际不命中，查找落到用原名那一支。
 KERNEL_OVERLAYS="$(conf_get overlays.kernel)"
+# ⚠️⚠️ **不许"静默地给个空值"**（[D-051] 那条工具能返回空 ⇒ 这里必须当场说话 ✓）——
+#    🧪 原来这条**没有任何兜底**：空值照样写进 `armbianEnv.txt` 的 `overlays=` ⇒
+#      卡**不带 overlay** ⇒ **设备凭空消失** ✗，而且要**上板**才发现（面板上少几块）✗
+#    ⭐ 取舍：**喊，但不停**（一块板子**可以**合法地一个 overlay 都不要 ⇒ 硬死会误伤 ✓）
+[ -n "$KERNEL_OVERLAYS" ] || echo "⚠️ machine.conf 的 overlays.kernel 是空的 ⇒ 这张卡不带内核 overlay（设备会凭空消失，⛔ 别当成故障）" >&2
 #   uart2         → /dev/ttyS2（舵机总线：15 舵机 + 1 IMU，实测全在这条线上）
 #   i2c4          → /dev/i2c-4
 #   rpi-camera-v2 → i2c-2 上的 imx219 + /dev/video*
 
 # 我们自己写的 overlay（放 /boot/overlay-user/，源码在 board/overlays/）
 USER_OVERLAYS="$(conf_get overlays.user)"
+# ⚠️ 同上一类：空值会**静默**少掉一整批设备（i2c3 上的 codec/IMU/ToF、NPU …）⇒ 当场说一声 ✓
+[ -n "$USER_OVERLAYS" ] || echo "⚠️ machine.conf 的 overlays.user 是空的 ⇒ 这张卡不带我们自己写的 overlay（i2c3 那批设备 / NPU 会不见）" >&2
 #   i2c5-m0     → /dev/i2c-5
 #   npu-enable  → 打开 NPU（Armbian 只发了 disable）
 #   pihat-i2c3  → ⭐ **HAT 的那条 i2c3 总线**：换到 M0 引脚 + 禁用 fusb302，
@@ -134,6 +158,13 @@ done
 cleanup() {
     [ -n "$MNT" ] && { umount -R "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true; }
     [ -n "${LOOP:-}" ] && losetup -d "$LOOP" 2>/dev/null || true
+    # ⭐ **半成品当场删掉** —— ⚠️ 它的名字和"好卡"**一模一样**（同一个场景 + 同一个 commit）
+    #    ⇒ 留着就可能被人**当成成品烧** ✗（🧪 2026-12-16 加：那次"故意让它红"的测试里看见的 ✓）
+    #    ⚠️ 只在**没走完**（`DONE` 没置位）时删 ⇒ ✅ 成功那次当然留着 ✓
+    if [ -z "${DONE:-}" ] && [ -n "${OUT:-}" ] && [ -f "$OUT" ]; then
+        rm -f "$OUT" "$OUT.sha256" 2>/dev/null || true
+        echo "⚠️ 这次没走完 ⇒ 已删掉半成品：$(basename "$OUT")（⛔ 免得被当成成品烧）" >&2
+    fi
 }
 trap cleanup EXIT
 step() { printf '\n==> %s\n' "$*"; }
@@ -148,6 +179,24 @@ mount "${LOOP}p1" "$MNT"
 KVER="$(ls "$MNT/lib/modules" | head -1)"
 echo "    $LOOP -> $MNT"
 echo "    镜像里的内核: $KVER"
+
+# ⭐⭐ 拿 machine.conf 的 `kernel.version` **和镜像里实际的** 对一遍 —— ⛔ 对不上**构建期炸** ✓
+#    ⚠️ 为什么必须炸：场景包里 `.ko` 的路径是按 **machine.conf 那个版本**放的
+#       ⇒ 两边不一致 ⇒ `.ko` 落到内核**不会去找**的目录 ⇒ 症状是
+#       「**服务 active 但设备不见**」（同 `depmod` 那次同一类）
+#    🧪 **2026-12-16 补上这道检查** —— 因为**原来那句承诺是假的**：
+#       `machine.conf` 里写着"`make-image.sh` 会拿它和基镜像里实际的 `/lib/modules/*` 对一遍"，
+#       而实测它**根本没读** `kernel.version` ✗（只有 `make-scenario.sh` 读 ✓）
+#       ⇒ ⭐ 又一次"**看着像个判据、其实没人查**"（同族那条 ✓）
+KV_M="$(conf_get kernel.version)"
+[ -n "$KV_M" ] || { echo "❌ machine.conf 里没有 kernel.version（场景包按它放 .ko，⛔ 不能缺）" >&2; exit 1; }
+if [ "$KV_M" != "$KVER" ]; then
+    echo "❌ machine.conf 说内核是 $KV_M，而这张基镜像里实际是 $KVER" >&2
+    echo "   ⇒ ⛔ 停下：景观包的 .ko 会落到内核**不会去找**的目录（症状是「服务 active 但设备不见」）" >&2
+    echo "   → 要么改 machine.conf 的 kernel.version，要么换一张基镜像" >&2
+    exit 1
+fi
+echo "    内核对得上 ✓（machine.conf 与基镜像一致：$KVER）"
 
 step "3/11  写首启预置 /root/.not_logged_in_yet"
 cat > "$MNT/root/.not_logged_in_yet" <<EOF
@@ -509,12 +558,22 @@ chmod 640 "$MNT/etc/webd.auth"
 chown 0:4 "$MNT/etc/webd.auth" 2>/dev/null || true   # root:adm（webd 服务在那个组里）
 echo "    /etc/webd.auth（640 root:adm）"
 
+# ⭐ 卡名 = **这台机器的显示名**（`board/machine.conf` 的 `machine.name` · [D-049]）——
+#    ⛔ 不再写死 `radxa_platform`：换一块板 / 换一个消费者，**改那一行**，别的都跟着读它 ✓
+#    （谁读它：网页副标题 · USB 的三个身份串 —— 见 machine.conf 一·七）
+#    ⚠️ 读不到就**退回老值**并**当场说一声**（⛔ 不去猜一个名字出来 —— 同 kernel.version 那条）
+MACHINE_NAME="$(conf_get machine.name)"
+if [ -z "$MACHINE_NAME" ]; then
+    echo "⚠️ board/machine.conf 里没有 machine.name ⇒ 这张卡的 NAME 退回 radxa_platform（老行为）" >&2
+    MACHINE_NAME=radxa_platform
+fi
+
 # ⭐ 版本戳进镜像 —— 开机后 `cat /etc/radxa-platform-release` 就知道这是哪张卡。
 #    格式仿 /etc/os-release（KEY=value，能被 shell source）。
 {
     echo "# 这张卡是什么版本 —— 由 tools/make-image.sh 构建时写入，**别手改**"
     echo "# 格式仿 /etc/os-release（KEY=value）"
-    echo "NAME=\"radxa_platform\""
+    echo "NAME=\"$MACHINE_NAME\""
     echo "VERSION=\"$VER\""
     echo "VERSION_ID=\"$VER\""
     echo "SCENARIO=\"$S\""          # ⭐ 这张卡是哪个场景（"多个 demo"靠它分辨）
@@ -564,6 +623,48 @@ echo "provisioning done: \$(date -Is) host=\$(hostname)" > /root/.provisioned
 EOF
 chmod 755 "$MNT/root/provisioning.sh"
 
+# ── ⭐⭐ 关掉卡上的【自动升级】（2026-15 加 · [D-048]）──────────────────
+#
+#   ⚠️ 起因是**量出来的**，不是想出来的：这套镜像上 apt 的定时器**是开的** ——
+#      🧪 板上实测：`apt-daily.timer`（**21 天** update ✓）· `apt-daily-upgrade.timer`
+#      （**7 天** upgrade ✓，而且**当天 34 分钟前刚跑过一次** ✗）；配置里写着
+#      `APT::Periodic::Update-Package-Lists "21"` / `Unattended-Upgrade "7"` ✓
+#   ⚠️⚠️ **它是静默的**：以前 DNS 坏着（D-046）⇒ 这些定时器**一直在失败**，谁都没发现 ✓；
+#      ⭐ DNS 一修好 ⇒ **卡会真的开始自己联网升级** ✗ ⇒ 装上来的包**版本自己会漂** ✗
+#      ⇒ 与「**可复现 / 可判定**」直接冲突 ✗
+#      （⚠️ 而且 [drift.sh] 把 `/etc/apt/…` 与 `/var/lib/apt/lists` **列进了忽略名单** ✗ ⇒ 漂了也看不见 ✗）
+#   ⭐ 判：**"升级"这件事挪到【构建期】**（照 `i2c-tools` 那条：`make-image` 的 chroot 里 apt ✓ 已 baked ✓）——
+#      卡上⛔ **不该有"自己会变"的东西** ✓（这是「通用 vs 特有」+「先量后定」的落点 ✓）
+#   ⚠️ 它**只关"定时自动"**：`APT::Periodic::Enable "0"` 是 `apt.systemd.daily` 自己认的开关 ✓
+#      ⇒ 手工敲 `apt-get` 照旧能用 ✓（要修卡的时候不会把自己锁死 ✓）；
+#      定时器本身还在、到点还是会 fire —— 只是那支脚本一进门就退出 ✓（无害 ✓）
+cat > "$MNT/etc/apt/apt.conf.d/99-no-auto-upgrade" <<'APTCONF'
+// ⭐ 关掉"定时自动升级"（为什么见 tools/make-image.sh 里那段注释 · 决策 D-048）
+// ⚠️ 手工敲 apt-get 不受影响 ✓；真要升级就在【构建期】升 ✓
+APT::Periodic::Enable "0";
+APTCONF
+
+# ── ⭐⭐ 主机密钥：**不绑这张镜像** —— 改成【绑这块板子】（[D-048] ② · 用户 2026-15 定）──
+#
+#   🧪 走过来的路（记下来，免得又走回去）：
+#     ① 基线里那把是**构建容器**生成的（垃圾 ✗ —— 注释字段写着 `root@7537e8a5b975` ✓）
+#     ② 然后试过"**每张镜像一把**" ⇒ ⚠️ **每次 `make image` 都要换一把** ✗
+#        ⇒ 恰恰制造了"known_hosts 老要清"那件事 ✗，而安全上**一点没多** ✓
+#     ③ ⭐ 第一性看：主机密钥的用途是**标识【这块板子】**
+#        ⇒ 就该**绑机器**，⛔ 不该绑构建产物 ✓
+#   ⭐ 所以现在：**镜像里不放钥匙** ✓（让首启那一步照旧生成它自己的 ✓）——
+#      烧完卡，由宿主机**推一把"这块板的"**上去（`sh tools/board-key.sh <板子IP>` ✓ ·
+#      私钥留在 `cache/` 凭据区 ✓ 不进版本库 ✓）
+#      ⇒ ⭐ 重烧不变 ✓ · **换镜像也不变** ✓✓ · **镜像发给别人不自带钥匙** ✓✓
+#   ⚠️ `board/hostkeys` 那个单元**已拆**（2026-12-15 用户定 —— 连同 `board/hostkeys/` 目录、
+#      machine.conf 那一行、make-scenario 里自动加它那段一起拆 ✓）：
+#      🧪 拆之前核过新镜像（`…-5635936.img`）：镜像里**不带待用那把** ⇒ 那单元**空转**
+#      （脚本找不到 `/usr/local/share/board-ssh-host-keys/` ⇒ 打印一句就退出 ✓）——
+#      ⛔ 不"留着以防万一"：**"看着在跑、其实没做事"的单元**正是这一路撞的假象形状 ✓
+#      （将来若真要换回"绑镜像"那套：回归上面 ①②③，把它重新接回来即可 ✓）
+#   📌 判据（板上）：`ssh-keyscan -t ed25519 <板子> | ssh-keygen -lf -` == 宿主机 `cache/board-ssh/` 那份 ✓
+#      （⚠️ 烧完、**还没推**之前，它仍是首启生成的那把 —— 推完才该是我们那把 ✓）
+
 # ── ⭐⭐ 出卡之前：把 /etc/resolv.conf 交回 systemd-resolved（[D-046]）────────────
 #
 #   ⚠️ 上面为了让 chroot 里能 apt，把它**照搬了宿主机那份**（宿主机是 WSL ⇒ 那份指向 172.18.x.x，
@@ -589,6 +690,7 @@ echo
 #    于是"这个 .img 有没有坏"不用再算一遍全盘。
 SHA="$(sha256sum "$OUT" | cut -d' ' -f1)"
 printf '%s  %s\n' "$SHA" "$(basename "$OUT")" > "$OUT.sha256"
+DONE=1     # ⭐ 走到这里才算成品 ⇒ 上面的 cleanup **不再删它** ✓
 
 echo "✅ 产物：$OUT"
 ls -la "$OUT" "$OUT.sha256"
