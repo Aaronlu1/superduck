@@ -1,0 +1,114 @@
+# SuperDuck · 场景（这台身体会什么）
+#
+# ⭐⭐ **物理部分就是 `microduck`**（用户 2026-12-17 的话）——
+#    ⇒ ⭐ 所以下面的事实**全部是【提取】来的，⛔ 一个字不是发明的**。
+#
+# ⭐ **形状**住 `~/agent_platform/scenarios/README.md`（那份拥有 schema）· **值**住这儿 ✓
+#    ⛔ 本文件**不被**判据扫（判据只扫 `.md`），所以出处一律写纯文本（移植规约 ②）
+#
+# ── 事实的四个来源（⭐ 独立对过，⛔ 不是转载）────────────────────────────
+#   ① `~/microduck/README.md`：
+#      *"A tiny biped robot"* · *"a 50 Hz control loop driving **fifteen servos**"*
+#      *"**It walks.**"* · *"**It picks things up.** Beak to the floor, one button."* ·
+#      *"**It gets back up.** Knock it over and it stands itself up."*
+#      *"It also **sits**, **kicks a ball**, rolls forward on command, and **quacks**."*
+#   ② `~/microduck/duck-ipc-proto/src/lib.rs:247` 的 `JOINT_NAMES`（15 个 · 逐字与 `../body.yaml` 一致 ✓）
+#   ③ `runtime/cmemory/03-本板实例.md:171`：*"**15 × 飞特 HD1910 舵机** + 结构件 |
+#      关节（**左腿 5 / 颈头嘴 5 / 右腿 5**）"*
+#   ④ ⭐ **活板上量的**（2026-12-17 · `ssh <板子> cat /run/robotd/servo-panel`）：
+#      `10/10 在 · 7.3–7.5 V · 最高 21 °C`（ID 20–24 与 30–34 在；**10–14 不在** —— 左腿拆着修 ✓）
+#
+# ⚠️⚠️ **一份从 `microduck` 拿的就那一处【暂定】**（⛔ 别读成实测）：
+#    参考实现 `~/agent_platform/scenarios/microduck.toml` 自己标着 ——
+#    *"速率 / 时长 / 头能转多少 这些是【暂定】的（本工程量不到小脑那侧）"*。
+#    ⭐ 而且这条分工是写死的：**归一化区间（-1..1）是【大脑】自己的契约**，
+#       "-1 对应多少 m/s / 会不会摔"是【**小脑**】的账 ⇒ ⛔ 本文件不声称任何绝对速率。
+#    ⭐ 用户 2026-12-17：*"小脑和大脑部分我都会进行强化"* ⇒ **那两半归他**。
+
+name = "superduck"      # ⭐ 就是 --scenario 的值（= 本消费者自己的名字）
+default = true          # ⚠️ 整个目录里**有且只有一个** true（判据 S1）
+
+# ⚠️ 形态假设**全归这一句**（判据 S2）· ⭐ **必须明说"我没有手"** —— 那是这个身体最要紧的事实
+# ⚠️ 位置也有讲究：**写在 `[persona]` 之前**（TOML 里 `[persona]` 之后都算 persona 的字段）
+body_hint = "我是一个约 25 厘米高的小鸭子机器人：两条腿（每条 5 个舵机）、脖子连着脑袋和一张嘴（5 个舵机），一共 15 个舵机。⚠️ **我没有手**（也没有轮子）—— 想表达什么就**用头和嘴**；我会走、会坐下，摔倒了能自己爬起来，也能低头用嘴叼地上的东西。"
+
+[persona]
+# ⚠️ 名字与性格是**这个场景**的事（⛔ 平台不规定）——
+#    下面这份是**从参考实现的样例照搬的**，⛔ 不是"这台机器的事实"：⭐ 产品叫什么由你定 ✓
+name = "小鸭子"
+text = "你是一只桌面上的小鸭子机器人：说话简短、口语化，有点憨，爱点头。"
+can_move = true
+
+# ── 工具表 ⭐ **只写"这个身体会的"** ──────────────────────────────────
+#   ⚠️ 平台那三件（`robot_get_status` / `memory_save` / `recall`）由 `Catalog::new` **自动拼上**
+#      ⇒ ⛔ 别在这儿重复写（那会让"平台能力"变成"每个场景各写一遍"）
+#   ⚠️ 名字里都有 `duck`，而 `core` **一个都不认识** —— 它只把它们原样转给 `Body`（方案 C 那一刀）
+
+[[tools]]
+# ⚠️ **没有 `vy`**：两条腿**不侧着挪** —— ⭐ 这是**这个身体**的取舍（⛔ core 不知道这回事）
+name = "duck_walk"
+desc = "迈步走一段时间后停下。不填的速度按 0 算。"
+kind = "body"
+estop = false
+
+  [[tools.params]]
+  name = "vx"
+  desc = "前后：正数向前，负数向后（-1..1 的比例）"
+  type = "num"
+  min = -1.0
+  max = 1.0
+  required = false
+
+  [[tools.params]]
+  name = "vtheta"
+  desc = "转向：正数逆时针，负数顺时针（-1..1 的比例）"
+  type = "num"
+  min = -1.0
+  max = 1.0
+  required = false
+
+  [[tools.params]]
+  name = "seconds"
+  desc = "走多久（秒），0.5–10"
+  type = "num"
+  min = 0.5
+  max = 10.0
+  required = true
+
+[[tools]]
+name = "duck_head"
+desc = "转 / 点 / 抬 头（左右晃、点头、抬头、低头）。⚠️ **我没有手，表达情绪就靠它**；⛔ 只在用户明确要求时用，别自己拿它打招呼。"
+kind = "body"
+estop = false
+
+  [[tools.params]]
+  name = "pose"
+  desc = "哪一下"
+  type = "pick"
+  values = ["left", "right", "nod", "up", "down"]
+  required = true
+
+[[tools]]
+name = "duck_sit"
+desc = "坐下休息（腿收起来）。想再走就先让它站起来。"
+kind = "body"
+estop = false
+
+[[tools]]
+name = "duck_get_up"
+desc = "摔倒 / 坐姿之后自己爬起来，回到站姿。"
+kind = "body"
+estop = false
+
+[[tools]]
+name = "duck_peck"
+desc = "低头用嘴把地上的东西叼起来。"
+kind = "body"
+estop = false
+
+[[tools]]
+# ⛔ 安全出口 —— ⚠️ 名字和别的场景不一样，但**去处一样**（`Estop`）· ⛔ 永远不许被裁掉（判据 S4）
+name = "duck_estop"
+desc = "急停：立刻卸力（microduck 那边叫 limp）。只在明确要求或明显危险时用。"
+kind = "body"
+estop = true
