@@ -12,72 +12,123 @@
 # ⭐ 最上面那个 `max_changed_lines`＝**本仓库自己声明的上限**（平台的 C4 会读它）——
 #    ⚠️ 因为"允许改几行"是【这一具载体】的事（同 J8 那个容差）。
 #    ⭐ 而且它**必须配一条决策**（在 cmemory/10 里）：为什么是 3 而不是 0。
+#
+# ───────────────────────────────────────────────────────────────
+# ⭐⭐ 2026-12-15 订正：`commit` 从 `fb06d5a` 改成 `4cc90c5`（七行全改）
+#
+#   🧪 **怎么发现的**：把「radxa@<sha> 的六个目录 + 本仓库那份补丁集」物化到临时目录，
+#      再跟 `../runtime/` 逐字节比（= **R 判据**，见 README）。结果：
+#        · 以 `fb06d5a` 为基准 ⇒ **6 个文件对不上**
+#        · 以 `4cc90c5` 为基准 ⇒ **2 个文件对不上**，而那 2 个**只差注释措辞**
+#
+#   ⭐ **根因**：当时是**从工作区 `cp` 的**，⛔ 不是从某一个提交导出的 ——
+#      而 `cp` 出来的东西**没有身份**。🧪 `4cc90c5` 是 `fb06d5a` 的**直接子提交**
+#      （日期 **2026-12-14**，正是移植那天），复本对的其实是它：
+#      `fb06d5a..4cc90c5` 只碰了 10 个文件 —— **4 个代码**（正好是那 4 个对不上的）
+#      + **6 份文档**（`cmemory/`×4 · `docs/`×2，⛔ 没搬）。
+#
+#   ⭐ **这一列从此是可验的** —— 判据是 R（物化 + 逐字节比），不是"我说是哪个就是哪个"。
+#
+#   ⚠️ **还剩一处**：那 2 个文件的**注释措辞分叉**（🧪 `tools/check-docs.sh` 15 行 ·
+#      `tools/check-refs.sh` 5 行，**全是注释行**）—— 那是 `porting/README` 的
+#      「§五 已知弱点」记的"**先手改、后抽补丁集**"。
+#      修法 = 让补丁集那份正文覆盖过去（⚠️ 要动文件，另行授权）。
 
 max_changed_lines: 5
 
 ported:
   - component: core
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
+    commit: "8799318"
+    date: 2026-12-16
     changed_lines: 0
     kind: generic
     license: 未声明
     note: radxa 自己那条判据是"换设备、换平台都不改" ⇒ 通用
   - component: device
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
+    commit: "8799318"
+    date: 2026-12-16
     changed_lines: 0
     kind: machine
     license: 未声明
     note: 飞特协议 + 寄存器 + 假躯体 —— "换舵机品牌/换传感器"才改 ⇒ 绑在这一类硬件上
   - component: services
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
+    commit: "8799318"
+    date: 2026-12-16
     changed_lines: 0
     kind: generic
     license: 未声明
     note: robotd / webd / servoprobe —— 把 core+device 组装成能跑的东西；⚠️ 板级路径走 machine.conf
   - component: board
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
-    changed_lines: 1
+    commit: "8799318"
+    date: 2026-12-16
+    changed_lines: 0
     kind: machine
     license: 未声明
     note: >-
-      ⭐ 引脚 · overlay · 内核模块 · 外设胶水 · machine.conf —— 这台机器特有那一堆
-      ⚠️ 1 行：board/README.md 里指向【上游文档】的链接（`../docs/软件分层-方案.md`）改成纯文本
-      （⭐ radxa 的 docs/ 是【知识】不是【组件】⇒ 没跟着搬 ⇒ 那条链接在消费者里是死的 —— 见 D-008）
+      ⭐ 引脚 · overlay · 内核模块 · 外设胶水 · machine.conf —— 这台机器特有那一堆。
+      ⭐ **2026-12-16 重移植后回到 0 行**：原来那 1 行（board/README.md 的链接改纯文本）**不再需要** ——
+      `docs/` 现在跟着 `runtime/` 走 ⇒ `runtime/board/../docs/软件分层-方案.md` **是活的** ✓
+      ⚠️ 而且上游 `eb609ae` 顺手给这一层补了 `machine.name` 这个槽（回传单 §1.0）
   - component: tools
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
-    changed_lines: 4
+    commit: "8799318"
+    date: 2026-12-16
+    changed_lines: 3
     kind: machine
     license: 未声明
     note: >-
-      ⚠️ 4 行：① check-docs.sh 的「范围」从"脚本上一级"改成"仓库根"（⭐ 不改它就会【假绿】：
+      ⚠️ 3 行（2026-12-16 重移植后从 4 降到 3 —— ④ 那条被【上游自己修好了】）：
+      ① check-docs.sh 的「范围」从"脚本上一级"改成"仓库根"（⭐ 不改它就会【假绿】：
       从 runtime/ 跑，pathspec 是 cwd 相对的 ⇒ 0 份 ⇒ 而上游那版把 0 报成 ✅）
       ② check-docs.sh 删掉那段有 bug 的 `../../` 归一化（⚠️ 它对两级上跳【误报】）
       ③ check-refs.sh 同上那条「范围」改动
-      ④ resource-baseline.sh 里指向【上游文档】的链接改成纯文本（同 board 那条，见 D-008）。
-      ⭐ 四行都在注释里写了 why
+      ⛔ 「④ resource-baseline.sh 的链接改纯文本」**已删** —— 上游 `eb609ae` 把那个 `../../` 修成了 `../`，
+      而 `docs/` 现在跟着 `runtime/` 走 ⇒ 那条链接**是活的**。
+      ⭐ 这 3 行是"判据被搬到一个子目录里"那件事，⛔ 和"文档链接的死活"不是一件事（D-011）
   - component: sim
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
+    commit: "8799318"
+    date: 2026-12-16
     changed_lines: 0
     kind: generic
     license: 未声明
     note: 控制环仿真（倒立摆）—— 与板子无关
   - component: build
     from: radxa_platform
-    commit: fb06d5a
-    date: 2026-12-14
+    commit: "8799318"
+    date: 2026-12-16
     changed_lines: 0
     kind: machine
     license: 未声明
     note: Cargo.toml/lock · Makefile · VERSION · env.sh · .gitignore（⚠️ Makefile 里的 image/deploy/verify 是这块板的）
+  # ── ⭐⭐ 2026-12-16 重移植新进来的两类（用户 2026-12-15 定的「docs 跟着搬」）──────────
+  #    ⚠️ 它们**不是组件**，是那条 15-迁移指南 说的"④宿主侧 · 知识"⇒ 判据用 generic
+  - component: docs
+    from: radxa_platform
+    commit: "8799318"
+    date: 2026-12-16
+    changed_lines: 1
+    kind: generic
+    license: 未声明
+    note: >-
+      ⭐ **知识，跟着组件走**（13 份 · 4895 行）—— 为什么搬它：`docs/` 里 **64 条链接有 40 条指向 `../cmemory/`**
+      ⇒ ⛔ **只搬 docs 会死 40 条**；两个一起搬、保持兄弟关系 ⇒ 🧪 **一条都不用改**。
+      ⚠️ 1 行：`VCD与LOG调试工具-方案.md` 里指向【上游入口文件 CLAUDE.md】的链接改成纯文本
+      （⛔ 入口文件不是知识、不跟着搬 —— ⚠️ 而且 `CLAUDE.md` 会被 agent 自动加载，放进来会把"这是哪个工程"读歪）
+  - component: cmemory
+    from: radxa_platform
+    commit: "8799318"
+    date: 2026-12-16
+    changed_lines: 1
+    kind: generic
+    license: 未声明
+    note: >-
+      ⭐ **平台的记忆**（17 份 · 4761 行）—— 它是 `docs/` 那 40 条链接的另一头，⛔ 不能只搬一半。
+      ⚠️ 和本仓库自己的 `cmemory/`（讲**这个消费者**）**不冲突**：那份在 `runtime/cmemory/`（讲**那些组件**）。
+      ⚠️ 1 行：`11-当前焦点.md` 里那条 `[CLAUDE.md](../CLAUDE.md)` 改成纯文本（同上）。
+      ⛔ **已知盲区**：本仓库那份 `check-refs.sh` 是 `for f in cmemory/*.md`（⛔ 不递归）
+      ⇒ **`runtime/cmemory/` 不会被跨节指代体检覆盖** —— ⭐ 接受（那 17 份在上游已验过、且冻结在这个 sha 上）
