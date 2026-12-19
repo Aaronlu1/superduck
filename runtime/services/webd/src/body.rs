@@ -113,6 +113,22 @@ pub(crate) fn cam_verdict(st: Option<&CamStatus>) -> (State, String) {
     }
 }
 
+/// ⭐ 「看一会儿」那个入口的链接 —— **参数从配置读**（[D-023] 那三层：默认 → 机器事实 → 场景覆盖 ✓）
+///   `WEBD_CAM_SECS`（默认 30）· `WEBD_CAM_MODE`（`stream` = 30 fps ✓ / `snap` = 省电那条）
+///   ⚠️ 只认白名单里的值（⛔ 别让配置里一个笔误把链接拼成别的东西 ✗）
+///   ⭐ 而 `back=/h264` ⇒ 起完租约**自动落到看的那一页**（一按到底 ✓）
+fn cam_watch_href() -> String {
+    let secs = cfg("WEBD_CAM_SECS")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| (1..=600).contains(v))
+        .unwrap_or(30);
+    let mode = match cfg("WEBD_CAM_MODE").as_deref() {
+        Some("snap") => "snap",
+        _ => "stream",
+    };
+    format!("/watch?secs={secs}&mode={mode}&back=%2Fh264")
+}
+
 /// 摄像头面板。
 pub(crate) fn panel_camera() -> Panel {
     // 传感器认没认：看 sysfs 里有没有那个 v4l 节点（这是"最外面一层"，够了吗？不够，
@@ -259,23 +275,27 @@ pub(crate) fn panel_camera() -> Panel {
         summary,
         rows,
         actions: vec![
+            // ⭐⭐ **三个按钮**（用户 2026-12-19 定的：面板只留入口，**变体走参数** ✓）：
+            //    · 「抓一帧」= 全幅 / 高分辨率 / 最省电那条（按需一次）
+            //    · 「看一会儿」= ⭐ **一下就起租约、并落到看的那一页**（一按到底 ✓）
+            //      默认（多久 / 流式还是省电）**从配置读**（`WEBD_CAM_SECS` / `WEBD_CAM_MODE` ✓）
+            //      ⇒ 想改默认值改配置，⛔ 不用动代码、⛔ 也不用再加按钮 ✓
+            //    · 「停」= 提前结束（⚠️ 兜底还是租约自己的超时 ✓）
+            //    ⚠️ 原来有 7 个：👀×2（同一条路径的两个预设 ✗）· 🎞（流式）· 🎬/🎥（同一条流的两种播法 ✗）
+            //       —— 那些**都是参数**，摆到页面上选 ✓
             Action {
                 label: "📷 抓一帧".into(),
                 href: "/cam".into(),
                 on: st.as_ref().map(|s| s.state != "capturing").unwrap_or(true),
                 nav: false,
             },
-            // ⭐ 「盯着看」—— ⚠️ 频率是**选出来的**（不是输入框），两个预设都对着"消费方"：
-            //    · 0.2 fps = 和**页面刷新（5 秒）**对齐（⛔ 拍得再快也没人看）
-            //    · 1 fps  = **单帧机制的天花板**（🧪 ~1.3 fps）
-            //    要更快 ⇒ 换**流**那条路径（还没做），⛔ 别在这里偷偷把它放开
-            Action { label: "👀 看 30 秒".into(), href: "/watch?secs=30&fps=0.2".into(), on: !watching, nav: false },
-            Action { label: "👀 看 10 秒（快）".into(), href: "/watch?secs=10&fps=1".into(), on: !watching, nav: false },
-            // ⭐ 流那条路径（同一条租约，换成 `mode=stream`）：**能到多少看实测**
-            Action { label: "🎞 看 10 秒（流式）".into(), href: "/watch?secs=10&mode=stream".into(), on: !watching, nav: false },
-            // ⭐ 「看流」：**换一页**去看 MJPEG（⛔ 不能嵌在这个区里 —— 它每 5 秒被换掉 ✗）
-            Action { label: "🎬 看流（JPEG）".into(), href: "/live".into(), on: true, nav: true },
-            Action { label: "■ 停止看".into(), href: "/watch-stop".into(), on: watching, nav: false },
+            Action {
+                label: "🎬 看一会儿".into(),
+                href: cam_watch_href(),
+                on: !watching,
+                nav: false,
+            },
+            Action { label: "■ 停".into(), href: "/watch-stop?back=%2F".into(), on: watching, nav: false },
         ],
         body,
         // ⚠️ 面板 note 有**硬规矩**（`页面文案不许写成说明书` 那条测试盯着）：

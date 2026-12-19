@@ -118,6 +118,13 @@ allowed() {
         etc/udev/rules.d/*)               return 0 ;;
         etc/radxa-platform/*)             return 0 ;;
         lib/modules/*/updates/*)          return 0 ;;
+        # ⭐ **我们带的那一个第三方运行库**（场景里 `libs =` 那一类 → `/usr/lib/` · [D-047]）——
+        #    🧪 2026-12-16 抓到的真 bug：它 12-15 就进了场景包，而**白名单没跟着长** ✗
+        #    ⇒ `make apply S=full` **当场被拒**（"包里有 2 个路径不在白名单里"）✗ ——
+        #    而**没人发现**是因为从那之后**没人 apply 过 `full`** ✓（"不在必经路上就没人发现" ✓）
+        #   ⚠️⚠️ **⛔ 别偷懒写成 `usr/lib/*`**：那等于让包能覆盖**任何**库（libc 之类 ✗✗）——
+        #    ⛔ "加白名单"要**逐个加**，而且每加一条都要**答得出"它为什么该在这层"**（13-检查表 §二 ✓）
+        usr/lib/librockchip_mpp.so*)      return 0 ;;
     esac
     return 1
 }

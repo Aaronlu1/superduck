@@ -55,6 +55,12 @@ pub(crate) const CAM_JPG: &str = "/run/camd/frame.jpg";
 /// 和 webd 的请求文件同一个目录（webd 只写自己家）—— 见 AUDIO_REQ 的注释。
 pub(crate) const CAM_REQ: &str = "/run/webd/cam-req";
 
+/// ⭐⭐ **H.264 那条流的落点**（[D-054]）—— `camd` 只在「流」租约里建它、租约结束**删它** ✓
+/// ⇒ ⭐ **"目录在不在" = "那条在不在流"**（页面/判据都靠这一条，⛔ 不用再传别的状态 ✓）
+/// ⚠️ 里面每个文件 = 一行头（`PKT <len> <eoi> <idx> <ts_us>`）+ 负载（**Annex-B** ✓）
+/// 🔁 形状和 `board/camera/camd.sh` 的 `CAM_H264_DIR`、`camh264 --out-dir` **同一份约定** ✓
+pub(crate) const CAM_H264_DIR: &str = "/run/camd/h264";
+
 /// ⭐ 判据阈值：Y 平面**空间方差**小于这个数，就认为"画面里没有结构"。
 /// 一片死黑/死白的方差 ≈ 0；真实场景通常几百以上。
 /// ⚠️ 它只能说明"没成一团死色"，**不能说明画面是对的** —— 所以图也要画出来给人看。

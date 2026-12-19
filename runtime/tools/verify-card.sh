@@ -535,6 +535,34 @@ if svc_on camd; then
         *reason=manual*) ok "摄像头盯着看(租约)" "人按停过（抓了 ${wframes} 帧）—— ⚠️ 早停是**对的**，所以不数帧" ;;
         *)               kv "摄像头盯着看(租约)" "$ws" ;;
     esac
+
+    # ── ⭐⭐ 「流」那条跑在【哪一档 sensor】上（[D-055]）──────────────────────
+    #   判的形状是：**"配了"是不是等于"真生效了"** —— 本仓反复撞的那个洞
+    #   （看着配了、其实没人读 ✗）。配置从 **unit 自己那份环境**读（`systemctl show` ⇒ 那是生效的那份 ✓）。
+    #   ⚠️ 它是一条**取舍**的哨兵：这把"视野换帧率"的档（[D-055]）换上去，
+    #      就**该**看到帧率真的跟着上去 —— 🧪 2026-12-18 两档实测：全幅 **21.16** · 1080p **29.95**
+    #      ⇒ 换过档的那一程下限 **25**（⛔ 不是"承诺 30"，是"换档要是没换来帧率，就是没生效"）
+    wsensor=$(wval sensor); wsok=$(wval sensor_ok); wsmode=$(wval mode); wsfps2=$(wval stream_fps)
+    wsn=$(wval sensor_now)
+    if [ "$wsmode" != stream ]; then
+        note "    摄像头流的sensor档：上一程不是「流」租约（sensor=${wsensor:-?}）—— 跳过"
+    elif [ -z "$wsensor" ]; then
+        warn "摄像头流的sensor档" "watch.txt 里没有 sensor=（没跑过「流」租约？这版没带？）⇒ **这一条没测**"
+    else
+        sstream=$(systemctl show -p Environment --value camd 2>/dev/null \
+                  | tr ' ' '\n' | sed -n 's/^CAM_STREAM_SENSOR_FMT=//p' | head -1)
+        if [ -z "$sstream" ]; then
+            warn "摄像头流的sensor档" "这台机器没配 CAM_STREAM_SENSOR_FMT ⇒ 不切档（那一程跑在 ${wsensor}）—— **这一条不适用**"
+        elif [ "$wsok" != 1 ]; then
+            no "摄像头流的sensor档" "⛔ 要切到 ${sstream}，**没切成**（那一程跑在 ${wsensor:-?}）—— 去看 camd 的日志（媒体图上找不到 sensor？没有 media-ctl？）"
+        elif [ "$wsensor" != "$sstream" ]; then
+            no "摄像头流的sensor档" "⛔ **要的是 ${sstream}，实际跑在 ${wsensor}** —— 档没换上去（「流」那条会退回全幅的速度）"
+        elif awk -v f="${wsfps2:-0}" 'BEGIN{ exit !(f >= 25) }'; then
+            ok "摄像头流的sensor档" "⭐ 跑在 ${wsensor}（要的就是它 ✓）· 有效 ${wsfps2} fps · 收工放回 ${wsn:-?}"
+        else
+            no "摄像头流的sensor档" "⚠️ 档换到 ${wsensor} 了，可**有效帧率只有 ${wsfps2:-0} fps**（换这一档就是要它 ≥25；全幅那档是 21）"
+        fi
+    fi
 else
     note "摄像头：**本场景没装 camd** —— 跳过"
 fi

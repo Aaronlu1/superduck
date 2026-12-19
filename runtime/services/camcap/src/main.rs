@@ -20,14 +20,18 @@
 //!
 //! ── 用法 ────────────────────────────────────────────────────────
 //! ```text
-//!   camcap <w> <h> <out.nv12> <out.jpg> <status.txt> <scale> <jpg_max_hz> <quality> [ts_file]
+//!   camcap <w> <h> <out.nv12> <out.jpg> <status.txt> <scale> <jpg_max_hz> <quality>
+//!          [ts_file] [--tee-cmd <命令>]
 //! ```
 //! ⚠️ `jpg_max_hz`：**出图的最高频率**（人看那条要的）—— 比它快的帧只更新 raw、不编码 ✓
 //! ⭐ `ts_file`（可选）= 上游 `v4l2-ctl --verbose` 那份 —— **给了才写 `frame_ts_us`**，
 //!    而且用的是**驱动**的时间戳（见 `ts_of` 那段：⛔ 不能用"我读到的时刻"顶替它）
+//! ⭐ `--tee-cmd`（可选）= ④ 再把**同一份帧**分一路给别的进程（🧪 现在用来喂 `camh264`）
+//!    ⚠️ 写它的是**单槽信箱 + 一个写线程**（见 `tee_writer`）—— ⛔ **不在主循环里直写**：
+//!       🧪 直写会被慢消费者回压，把主循环拖慢 **15 倍** ✗
 
 use robot_core::jpeg;
-use std::io::Read;
+use std::io::{Read, Write};   // ⚠️ `Write` 是给 `--tee-cmd` 那路用的（⛔ 少了它 `write_all` 报 E0599 ✓）
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -176,10 +180,135 @@ fn ts_of(ts_file: &str, seq: u64) -> Option<u64> {
     None
 }
 
+extern "C" {
+    fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    /// ⭐ 收工兜底用（见 `stop_tee`）：掐掉 tee 那个子进程
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+const SIGTERM: i32 = 15;
+const SIGINT: i32 = 2;
+
+/// ⭐⭐ `--tee-cmd` 那一路的**信箱**（主循环放、写线程取）—— 见 `tee_writer` 那段为什么这么写
+struct TeeSlot {
+    slot: std::sync::Mutex<Option<Vec<u8>>>,
+    wake: std::sync::Condvar,
+    /// 后面不会再有新帧了（收工）· 或那一路已经断了 ⇒ 两边都据此收手 ✓
+    closed: AtomicBool,
+    /// 真写进去的帧数 / 被新帧盖掉的帧数（= 丢帧）—— 都打进状态行 ✓ 不静默 ✗
+    sent: std::sync::atomic::AtomicU64,
+    drop: std::sync::atomic::AtomicU64,
+    /// tee 那个子进程的 pid（收工兜底要掐它 —— ⛔ 光靠 join 会永远等下去 ✗）
+    pid: std::sync::atomic::AtomicI32,
+}
+
+/// ⭐⭐ tee 那一路的**写线程**：只干一件事 —— 把信箱里**最新那一帧**写进它的 stdin。
+///
+/// ⚠️⚠️ **为什么非得单独一个线程**（🧪 2026-12-18 宿主机 A/B 量的，见
+///    `cache/_scratch/host-test-tee-pressure.sh`）：在主循环里直写 = 管道满了就**回压** ——
+///    同一段 600 帧：不带 tee 墙钟 **140 ms** · 慢消费者（先睡 2 秒）⇒ **2175 ms** ✗
+///    而且 camcap 自报 **0.5 帧/秒**（**慢 15 倍** ✗）—— ⭐ 租约里 11–15 fps（单独跑 20.2）就是它 ✓
+/// ⭐ 所以：主循环只**放**（放不进去就盖掉旧的 ⇒ 当场 O(1) ✓）、线程负责**写**。
+/// ⭐ 丢帧**不静默**：盖掉几帧 ≈ `drop` 那个数 ⇒ 收工时印出来、也进状态行 ✓
+/// ⭐ 收工（`closed`）：先把手上那帧写完 ⇒ **关掉 stdin** ⇒ 它读到 EOF **自己退** ✓
+///    ⚠️ 它要是不退（比如它压根不读 stdin）⇒ **最多等 2 秒就掐** ✓（⛔ 不留残留）
+///    （🧪 这就是"事件优先、超时兜底"：事件 = 它退了 · 兜底 = 2 秒到点掐 ✓）
+fn tee_writer(
+    mut child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    s: Arc<TeeSlot>,
+) {
+    let mut w = match stdin {
+        Some(w) => w,
+        None => {
+            s.closed.store(true, Ordering::SeqCst);
+            return;
+        }
+    };
+    loop {
+        let frame = {
+            let mut g = s.slot.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(f) = g.take() {
+                    break Some(f);
+                }
+                if s.closed.load(Ordering::SeqCst) {
+                    break None; // 主循环说：没有新帧了 ⇒ 收工
+                }
+                g = s.wake.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let f = match frame {
+            Some(f) => f,
+            None => break,
+        };
+        if w.write_all(&f).is_err() {
+            // ⚠️ 只说知道的事实：写不进去了（它退了/管子断了）—— ⛔ 不猜为什么 ✓
+            eprintln!("⚠️ tee 那条断了（它退了？）⇒ 后面不再喂它 ✓（原来那三样照旧）");
+            break;
+        }
+        s.sent.fetch_add(1, Ordering::SeqCst);
+    }
+    drop(w); // ⇒ 它读到 EOF
+    s.closed.store(true, Ordering::SeqCst);
+    let mut waited = 0u32;
+    while waited < 2000 {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                eprintln!(
+                    "⭐ tee 那一路收工：写进去 {} 帧 · 盖掉（=丢）{} 帧",
+                    s.sent.load(Ordering::SeqCst),
+                    s.drop.load(Ordering::SeqCst)
+                );
+                return;
+            }
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    eprintln!("⚠️ tee 那个进程 2 秒还没退 ⇒ 掐掉它（⛔ 不留残留）");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// ⭐ 收工：告诉写线程"没有新帧了"、把它等回来（⛔ **不留残留进程** —— camcap 的判据之一 ✓）
+fn stop_tee(tee: &mut Option<Arc<TeeSlot>>, handle: &mut Option<std::thread::JoinHandle<()>>) {
+    let s = match tee.take() {
+        Some(s) => s,
+        None => return,
+    };
+    s.closed.store(true, Ordering::SeqCst);
+    s.wake.notify_all();
+    let h = match handle.take() {
+        Some(h) => h,
+        None => return,
+    };
+    // ⭐ 事件优先：正常收工几十毫秒就完了（它写完手上那帧、关了 stdin、那个进程自己退 ✓）
+    let mut waited = 0u32;
+    while !h.is_finished() && waited < 1000 {
+        std::thread::sleep(Duration::from_millis(20));
+        waited += 20;
+    }
+    if !h.is_finished() {
+        // ⚠️ 它还堵在 `write_all` 里（消费者不读了 ⇒ 管子满着）——
+        //    这时**不能就这么 join**（那会一直等下去 ✗）⇒ 掐掉那个子进程：
+        //    读端一没，那笔写当场 EPIPE ⇒ 线程自己出来 ✓
+        eprintln!("⚠️ tee 那一路收工时还堵着（消费者不读了）⇒ 掐掉它 ✓");
+        let pid = s.pid.load(Ordering::SeqCst);
+        if pid > 0 {
+            unsafe {
+                kill(pid, SIGTERM);
+            }
+        }
+    }
+    let _ = h.join();
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    if a.len() != 9 && a.len() != 10 {
-        eprintln!("用法：camcap <w> <h> <out.nv12> <out.jpg> <status.txt> <scale> <jpg_max_hz> <quality> [ts_file]");
+    if a.len() < 9 {
+        eprintln!("用法：camcap <w> <h> <out.nv12> <out.jpg> <status.txt> <scale> <jpg_max_hz> <quality> [ts_file] [--tee-cmd <命令>]");
         std::process::exit(2);
     }
     let w: usize = a[1].parse().unwrap_or_else(|_| { eprintln!("w 得是个整数"); std::process::exit(2) });
@@ -190,7 +319,67 @@ fn main() {
     let jpg_max_hz: f64 = a[7].parse::<f64>().unwrap_or(15.0).max(0.1);
     let quality: u8 = a[8].parse().unwrap_or(75).clamp(1, 100);
     // ⭐ 可选第 9 个：上游那份 `v4l2-ctl --verbose`（给了才写 frame_ts_us）
-    let ts_file = a.get(9).cloned().unwrap_or_default();
+    //   ⚠️ 它**只有不是选项**的时候才算 ts_file（🧪 同 camh264 那次：`--xxx` 被当成位置参数 ✗）
+    let ts_file = match a.get(9) {
+        Some(s) if !s.starts_with("--") => s.clone(),
+        _ => String::new(),
+    };
+    // ⭐⭐ 可选：`--tee-cmd <命令>` —— 把**同一份帧**再喂一路给别的进程（[D-054] · VPU 编 H.264）
+    //   ⚠️ 为什么挂在这儿（而不是 camd 那边用 `tee`）：
+    //      **相机的读者只有一个**（这条管线的上游 ✓）⇒ 进程的生死**归 camcap 管** ✓
+    //      ⇒ 收工时**不会留孤儿** ✓（`tee` 的第二个出口死了没人收 ✗ 那是另一个坑）
+    //   ⭐ 而它是**可选**的 ⇒ camcap 照旧「零依赖 + 能在宿主机上测」✓（⛔ 铁律，见文件头）
+    let mut tee_cmd: Option<String> = None;
+    {
+        let mut i = if ts_file.is_empty() { 9 } else { 10 };
+        while i < a.len() {
+            match a[i].as_str() {
+                "--tee-cmd" if i + 1 < a.len() => {
+                    tee_cmd = Some(a[i + 1].clone());
+                    i += 2;
+                }
+                x => {
+                    eprintln!("⚠️ 不认的参数：{x}");
+                    std::process::exit(2);
+                }
+            }
+        }
+    }
+    // ⭐⭐ 那一路**不能阻塞在主循环里**（🧪 2026-12-18 量的：慢消费者会把 camcap 拖慢 **15 倍** ✗
+    //     —— 租约里 11–15 fps 就是这么来的 ✓）⇒ 换成 ⭐ **"最新一帧"信箱**：
+    //     · 一个线程专门写它的 stdin ✓（主循环只管**放** ✓，见 `tee_writer`）
+    //     · 一个**单槽**（不是队列）—— 满了就**用新的盖掉旧的** ✓
+    //       ⭐ 理由：**流要的是"新"，⛔ 不是"一帧不漏"**（盖掉的算丢帧、**打进状态行** ✓ 不静默 ✗）
+    let mut tee: Option<Arc<TeeSlot>> = None;
+    let mut tee_handle: Option<std::thread::JoinHandle<()>> = None;
+    if let Some(cmd) = tee_cmd.as_deref() {
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(mut c) => {
+                let s = Arc::new(TeeSlot {
+                    slot: std::sync::Mutex::new(None),
+                    wake: std::sync::Condvar::new(),
+                    closed: AtomicBool::new(false),
+                    sent: std::sync::atomic::AtomicU64::new(0),
+                    drop: std::sync::atomic::AtomicU64::new(0),
+                    pid: std::sync::atomic::AtomicI32::new(c.id() as i32),
+                });
+                let si = c.stdin.take();
+                let s2 = Arc::clone(&s);
+                tee_handle = Some(std::thread::spawn(move || tee_writer(c, si, s2)));
+                eprintln!(
+                    "    ⭐ tee：{cmd}（同一份帧分给它一路 ✓ 走【单槽信箱】：它慢就盖掉旧的、⛔ 拖不住主循环 ✓）"
+                );
+                tee = Some(s);
+            }
+            Err(e) => eprintln!("⚠️ tee 起不来（{e}）⇒ 只走原来那三样 ✓"),
+        }
+    }
 
     let frame_bytes = w * h * 3 / 2; // NV12 = Y + 交错的 UV
     if frame_bytes == 0 {
@@ -199,16 +388,11 @@ fn main() {
     }
 
     // ⭐ 收工要**干净**：SIGTERM/SIGINT 只置个旗子，让这一圈自己收尾（不然可能留下半张图 ✗）
-    //    ⚠️ Rust 无依赖 ⇒ 用 `extern "C"` 接 `signal`（C 库本来就链着 ✓）
+    //    ⚠️ Rust 无依赖 ⇒ 用 `extern "C"` 接 `signal`（C 库本来就链着 ✓ · 声明在文件上头 ✓）
     static STOP: AtomicBool = AtomicBool::new(false);
     extern "C" fn on_sig(_: i32) {
         STOP.store(true, Ordering::SeqCst);
     }
-    extern "C" {
-        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    }
-    const SIGTERM: i32 = 15;
-    const SIGINT: i32 = 2;
     unsafe {
         signal(SIGTERM, on_sig);
         signal(SIGINT, on_sig);
@@ -242,6 +426,7 @@ fn main() {
                 Ok(n) => got += n,
                 Err(e) => {
                     eprintln!("读 stdin 出错：{e}");
+                    stop_tee(&mut tee, &mut tee_handle);
                     return;
                 }
             }
@@ -249,6 +434,7 @@ fn main() {
         if got == 0 && eof {
             // 上游收工了（干净的 EOF）✓
             eprintln!("上游 EOF：一共过了 {frames} 帧、出了 {jpgs} 张图");
+            stop_tee(&mut tee, &mut tee_handle);
             return;
         }
         if got < frame_bytes {
@@ -257,6 +443,27 @@ fn main() {
             break;
         }
         frames += 1;
+
+        // ⭐⭐ 分给它一路（同一份帧 ✓）—— ⭐ 主循环**只信箱里一放就走**（⛔ 不在这儿写它：
+        //    它慢/不读都拖不住我们 ✓）；⭐ 它断了（写线程自己退了）⇒ 不再放（状态行看得见 ✓）
+        if let Some(s) = tee.as_ref() {
+            if !s.closed.load(Ordering::SeqCst) {
+                let mut g = s.slot.lock().unwrap_or_else(|e| e.into_inner());
+                match g.as_mut() {
+                    // 上一帧还没被取走 ⇒ 用新的**盖掉**它（⭐ 这一帧算丢 ✓ 记进 tee_drop）
+                    //    ⚠️ 盖进那个旧 Vec（`clear` + `extend`）⇒ 稳态下**不重新分配** ✓
+                    Some(old) => {
+                        old.clear();
+                        old.extend_from_slice(&buf);
+                        s.drop.fetch_add(1, Ordering::SeqCst);
+                    }
+                    None => *g = Some(buf.to_vec()),
+                }
+                drop(g);
+                s.wake.notify_one();
+            }
+        }
+
         let y = &buf[..w * h];
 
         // ① 最新一帧（整个 NV12 ✓）—— 给算法那条 / 面板那条
@@ -285,10 +492,21 @@ fn main() {
                     String::new()
                 }
             };
+            // ⭐ tee 那一路的账（**只有配了 tee 才写这几个键** —— 没配就照旧、⛔ 不动别人的判据 ✓）
+            //    ⭐ `tee_alive=0` = 写线程已经退了（那条断了）—— ⛔ 不让"sent 不涨"这种要靠猜的读法 ✗
+            let tee_key = match tee.as_ref() {
+                Some(s) => format!(
+                    " tee_sent={} tee_drop={} tee_alive={}",
+                    s.sent.load(Ordering::SeqCst),
+                    s.drop.load(Ordering::SeqCst),
+                    if s.closed.load(Ordering::SeqCst) { 0 } else { 1 }
+                ),
+                None => String::new(),
+            };
             let line = format!(
                 "ts={} state=idle ok=1 cam_cap=camcap live=1 w={w} h={h} bytes={frame_bytes} \
                  mean={mean:.0} var={var:.0} scan=full{ts_key} jpg_bytes={} jpg_us={jpg_us} \
-                 jpg_w={ow} jpg_h={oh} frames={frames} jpgs={jpgs}\n",
+                 jpg_w={ow} jpg_h={oh} frames={frames} jpgs={jpgs}{tee_key}\n",
                 mono_us() / 1000,
                 bytes.len()
             );
@@ -309,5 +527,6 @@ fn main() {
             jpg_gap = Duration::from_secs_f64((1.0f64 / jpg_max_hz).max(1.0f64 / fps.max(1.0f64)));
         }
     }
+    stop_tee(&mut tee, &mut tee_handle);
     eprintln!("收到停止信号：一共过了 {frames} 帧、出了 {jpgs} 张图");
 }

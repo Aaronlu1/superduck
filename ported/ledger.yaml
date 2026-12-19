@@ -39,7 +39,7 @@ max_changed_lines: 5
 ported:
   - component: core
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: generic
@@ -47,7 +47,7 @@ ported:
     note: radxa 自己那条判据是"换设备、换平台都不改" ⇒ 通用
   - component: device
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: machine
@@ -55,7 +55,7 @@ ported:
     note: 飞特协议 + 寄存器 + 假躯体 —— "换舵机品牌/换传感器"才改 ⇒ 绑在这一类硬件上
   - component: services
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: generic
@@ -63,7 +63,7 @@ ported:
     note: robotd / webd / servoprobe —— 把 core+device 组装成能跑的东西；⚠️ 板级路径走 machine.conf
   - component: board
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: machine
@@ -75,7 +75,7 @@ ported:
       ⚠️ 而且上游 `eb609ae` 顺手给这一层补了 `machine.name` 这个槽（回传单 §1.0）
   - component: tools
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 3
     kind: machine
@@ -91,7 +91,7 @@ ported:
       ⭐ 这 3 行是"判据被搬到一个子目录里"那件事，⛔ 和"文档链接的死活"不是一件事（D-011）
   - component: sim
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: generic
@@ -99,7 +99,7 @@ ported:
     note: 控制环仿真（倒立摆）—— 与板子无关
   - component: build
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 0
     kind: machine
@@ -109,7 +109,7 @@ ported:
   #    ⚠️ 它们**不是组件**，是那条 15-迁移指南 说的"④宿主侧 · 知识"⇒ 判据用 generic
   - component: docs
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 1
     kind: generic
@@ -121,7 +121,7 @@ ported:
       （⛔ 入口文件不是知识、不跟着搬 —— ⚠️ 而且 `CLAUDE.md` 会被 agent 自动加载，放进来会把"这是哪个工程"读歪）
   - component: cmemory
     from: radxa_platform
-    commit: "8799318"
+    commit: "8a608e9"
     date: 2026-12-16
     changed_lines: 1
     kind: generic

@@ -1253,8 +1253,52 @@ systemd 解环的办法是**砍掉一个 job**，砍掉的正是 `audiod` ——
 - ⭐ `v4l2-ctl -d /dev/video0 --set-ctrl=gain=8000,exposure=4000` —— 手动曝光
 - `v4l2-ctl -d /dev/video0 --list-ctrls` —— 看这颗传感器有哪些控制项
 - `media-ctl -d /dev/media0 -p` —— 看 ISP 管线的链接关系
+- ⭐⭐ **改 sensor 的"模式"（分辨率/帧率）**：先 `media-ctl -p` 找到那个 **subtype Sensor** 的实体名，
+  再 `media-ctl -d /dev/media0 --set-v4l2 '"<实体名>":0[fmt:SRGGB10_1X10/1920x1080]'`（🧪 2026-12-18 用这个把
+  相机从 `3280x2464@21.16` 换到 `1920x1080@29.95` ✓ · [D-055](../cmemory/10-决策日志.md)）
+  ⚠️⚠️ **判据是"它回了什么"，⛔ 不是退出码**：名字写错（少个 `m00_b_` 前缀）⇒ 实体找不到 ⇒ 三种尺寸**全报
+  `EINVAL`**，很容易被读成"这档驱动不支持" ✗ ⇒ **拿它现在的值再设一遍当对照** ✓
+  ⭐ 媒体图里那个实体名长这样：`- entity 76: m00_b_imx219 2-0010 (1 pad, …)` + 下一行 `type V4L2 subdev subtype Sensor`
+  （所以**按 subtype 自己认**最稳 —— ⛔ 别假设前缀 ✓）
+- ⭐ **看 sensor 现在跑的是哪一档**：`media-ctl -p` 里那一行的 `fmt:SRGGB10_1X10/3280x2464@10000/210000`
+  —— ⚠️ **`@10000/210000` 是帧间隔**（= **21 fps**）⇒ 这一行同时告诉你"多大、多少帧" ✓
+- ⭐⭐ **自己开 `/dev/video0` 抓帧**（`board/camera/camv4l.c` 就是这么干的 · [D-056](../cmemory/10-决策日志.md)）：
+  四步 ioctl —— `S_FMT`（定尺寸/格式）→ `REQBUFS`+`QUERYBUF`+`mmap`+`QBUF`（几个缓冲）→
+  `STREAMON` → 循环 `DQBUF`/`QBUF` ✓。帧戳就在 `v4l2_buffer.timestamp` 里，
+  **来源**（EOF/SOF）在 `buf.flags` 的 `V4L2_BUF_FLAG_TSTAMP_SRC_*` 里 ✓
+  · ⚠️⚠️ **先看这个节点是单平面还是多平面**：`v4l2-ctl --list-formats-ext` 会写
+    "Video Capture **Multiplanar**" ⇒ 那就得用 `V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE` + `pix_mp` +
+    `v4l2_plane` 数组（🧪 单平面那套会被驱动**当场 EINVAL** ✗ —— 这块板的 rkisp 就是多平面 ✓）
+  · ⚠️ `write()` **可能只写一半**（管道会满）⇒ 必须循环写完 ⇒ ⛔ 半帧留给下游 = 从那儿起**全错位** ✗
+  · ⚠️ `flags & V4L2_BUF_FLAG_ERROR` 的帧是**坏的** ⇒ 别交出去（也别说它是好帧 ✓）
+- ⭐⭐ **网页里播视频有两条路，选哪条看【上下文】**（🧪 2026-12-19 实测 · [D-057](../cmemory/10-决策日志.md)）：
+  · **WebCodecs**（`VideoDecoder`）—— 只在**安全上下文**里给用 ⇒ `http://<局域网IP>` **拿不到** ✗
+  · **MSE**（`MediaSource` + `<video>`）—— **两种上下文都有** ✓ 代价：喂它的必须是 **fMP4**
+    （init 段带 `avcC` + 一段段 `moof`/`mdat`）⇒ Annex-B 得**自己封一下** ✓
+  · ⚠️ **两个坑**（都是「看着对、其实错」那种）：① `moov` 里**少 `mvex`** ⇒ MSE **当场拒收** ✗
+    （盒子结构看着全对、ffprobe 也能走一遍，可它就是不收 ✓）
+    ② ⛔ **别猜 SPS 的字段顺序** —— 宽高要按规格 **7.3.2.1.1** 一位一位读
+    （🧪 我第一版从错的字节起算 + 顺序靠猜 ⇒ 解出 **0×0** ⇒ init 里声明 0×0 ⇒ 拒收 ✗）
+  · ⭐ 验的时候搭个**宿主机调试台**最快：拿**真流**喂**同一份 JS**（一轮几秒 ✓），
+    比「上板改一次一分钟」强太多 —— 上面那两个坑就是这么抓到的 ✓
+- ⚠️ **一张图"被切开、左右错位"这种形状，先怀疑采集那一步**（🧪 2026-12-19 就是这么找到的）：
+  判法 = **把链路一段段摘掉**（写文件 vs 走管道 / 带不带 `--verbose` / 换缓冲个数）——
+  最后落到"`v4l2-ctl --verbose` + 帧走 stdout 管道"这个组合上 ✗（⛔ 机制没验到底，只是**躲开**了它 ✓）
 - `chrome --headless=new --screenshot=... --virtual-time-budget=4000 <url>` —— ⭐
   `--virtual-time-budget` 是**让 JS 跑完再截图**（不然抓到的还是初始画面）
+  ⚠️ 但它把**时间也虚拟了** ⇒ 页面上任何"每秒多少"的数**都不能信**
+  （🧪 2026-12-19 同一段里 8.4 与 24.7 都出现过 ⇒ 真实速率要在**真浏览器**里看 ✓）
+- ⭐⭐ **浏览器有些 API 只在【安全上下文】里才挂出来**（🧪 2026-12-19 栽过一次，值得记死）：
+  `https://…` **或 `http://localhost`** 才算安全上下文；**`http://<局域网IP>` 不算** ✗ ⇒
+  那些 API 的属性**根本不存在**（`'VideoDecoder' in window === false`）——
+  ⛔ 而这**不等于"这个浏览器不支持它"**：浏览器支持，是**这个地址**不给用 ✓
+  · 判法：`window.isSecureContext`（假 ⇒ 就是它）+ 换个地址再试一遍
+  · 🧪 实测：`localhost` ⇒ `VideoDecoder=true` · `isSecureContext=true`；裸 IP ⇒ **都 false**；
+    而 `MediaSource` **两边都有** ✓（⇒ 要"任何地址都能用"，就得挑不受这条限制的 API）
+  · ⭐ 两条出路：**SSH 隧道**（`ssh -L 8080:localhost:8080 k@<板子IP>` ⇒ 开 `http://localhost:8080/…` ✓
+    板子一个字不用改）；或给这个源开例外：Chrome/Edge 加
+    `--unsafely-treat-insecure-origin-as-secure=http://<IP>:<端口>` ✓
+  · 🔁 同族：**"看着是浏览器不行，其实是这条路不行"** —— 报错要把这两件事**分开说** ✓
 
 ### 还有疑问
 

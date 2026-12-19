@@ -44,10 +44,26 @@ elif ping -c 1 -W 1 "$IP" >/dev/null 2>&1; then
     # ⚠️⛔ 这里**一个 ssh 选项都别加花样**：🧪 2026-12-16 我加过 `-o UseDNS=no` ⇒
     #    它在**客户端**根本不是一个合法选项（`Bad configuration option: usedns` ✗）⇒
     #    每次 ssh **直接失败**、而失败被 `2>/dev/null` 吞掉 ⇒ 那一段**永远空白** ✗✗
+    # ⚠️⚠️ **两个文件量的不是一回事**（🧪 2026-12-17 对面撞出来的）：
+    #   · `release`      = **出卡时**写的（`BUILD_ID` 就是"烧的是哪张镜像" ✓ 这个**永远对** ✓）
+    #   · `scenario`     = **出包时**写的（`scenario=` 才是"**现在生效**的是哪个场景" ✓ OTA 会更新它 ✓）
+    #   ⇒ ⛔ 原来是只读 release 的 `SCENARIO` ⇒ **换过场景之后就撒谎了** ✗（同 release 那个一样：**手抄 vs 现读** ✓）
+    #   ⭐ 所以**两份都报、带键名**（自解释 ✓），而且**两者不一致就当场喊** ✓
     OUT="$(ssh -o BatchMode=yes -o ConnectTimeout=5 "$U@$IP" \
-            'sed -n "s/^\(BUILD_ID\|NAME\|SCENARIO\)=//p" /etc/radxa-platform-release' 2>/dev/null | tr -d '"')"
+            'grep -E "^(BUILD_ID|NAME|SCENARIO|VERSION)=" /etc/radxa-platform-release; echo --MARK--; grep -E "^(scenario|commit|dirty|desc)=" /etc/radxa-platform/scenario' 2>/dev/null | tr -d '"')"
     if [ -n "$OUT" ]; then
-        printf '%s\n' "$OUT" | sed 's/^/   /'
+        IMG_PART="${OUT%%--MARK--*}"; SCN_PART="${OUT#*--MARK--}"
+        printf '   镜像那份（出卡时写的，⛔ OTA 不碰）：\n'
+        printf '%s\n' "$IMG_PART" | grep . | sed 's/^/      /'
+        printf '   现在生效的场景（出包时写的，✅ OTA 会更新）：\n'
+        printf '%s\n' "$SCN_PART" | grep . | sed 's/^/      /'
+        # ⭐ 两个场景名不一致 ⇒ **说出来**（那意味着 OTA 换过场景，release 那份已经过期 ✓）
+        R_SCN="$(printf '%s\n' "$IMG_PART" | sed -n 's/^SCENARIO=/ /;s/^ //p')"
+        S_SCN="$(printf '%s\n' "$SCN_PART" | sed -n 's/^scenario=/ /;s/^ //p')"
+        if [ -n "$R_SCN" ] && [ -n "$S_SCN" ] && [ "$R_SCN" != "$S_SCN" ]; then
+            printf '   ⚠️ 两个场景名不一样：release 说「%s」（出卡时的）· 生效的是「%s」（OTA 后的）\n' "$R_SCN" "$S_SCN"
+            printf '      ⇒ ⭐ 以【生效的那个】为准；release 那份是**历史**，⛔ 不是现状 ✓\n'
+        fi
     else
         printf '   ⚠️ ssh 没回东西（主机密钥变了？跑 sh tools/board-key.sh %s ✓）\n' "$IP"
     fi

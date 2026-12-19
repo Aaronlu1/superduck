@@ -195,12 +195,16 @@ pub(crate) fn handle(mut s: TcpStream) -> std::io::Result<()> {
         "/cam" => action_cam(&mut s),
         // ⭐ 「盯着看（租约）」（D-039）—— 入口只有在这儿；⛔ 以前只能**手工写请求文件**
         "/watch" => action_watch(&mut s, &query),
-        "/watch-stop" => action_watch_stop(&mut s),
+        "/watch-stop" => action_watch_stop(&mut s, &query),
         "/cam.bmp" => serve_cam_bmp(&mut s),
         // ⭐ 「人看」那条流（1.1b）：MJPEG 多部分流 + 一个专门的看流页
         //    ⚠️ 鉴权自动走 `?token=`（`<img>` 加不了请求头）· ⛔ 别把流嵌进面板那个区（会被反复重开）
         "/cam.mjpg" => serve_cam_mjpg(&mut s),
         "/live" => serve_live_page(&mut s),
+        // ⭐⭐ H.264 那条（[D-054]）：一页 + 一个"只回新包"的片段接口
+        // ⭐ `/stream` = 同一页的别名（「看流」这名字更好记 ✓）
+        "/h264" | "/stream" => serve_h264_page(&mut s, &query),
+        "/api/h264" => serve_h264_api(&mut s, &query),
         _ => respond(&mut s, 404, "text/plain; charset=utf-8", "not found\n"),
     }
 }

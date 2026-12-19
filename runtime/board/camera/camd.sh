@@ -114,11 +114,69 @@ STREAM_TICK=0        # 发布了几拍（决定"多久扫一次亮度"）
 #      在一台进程里出「最新 raw + 灰度 JPEG + 状态」⇒ 每帧只剩纯计算（编码 ~4–15 ms ✓）
 #   ⛔ **它不在就退回老办法**（老的每帧 fork 那套**留着** = 回退路 ✓）
 CAP_BIN="${CAM_CAP_BIN:-camcap}"
+# ⭐⭐ 上游抓帧：**我们自己的** `camv4l`（[D-056]）—— ⚠️ 为什么不再用 `v4l2-ctl --stream-to=- --verbose`：
+#    🧪 2026-12-19 量出来的（用户报"一帧图片被切开后左右错位"）：**`--verbose` + 帧走 stdout 管道
+#    会把帧写裂** ✗ —— 判据是把变量一个个摘掉：
+#      `--verbose` + **写文件** ⇒ ✅ 干净（300 帧）· **不带** `--verbose` + 管道 ⇒ ✅ 干净
+#      · `--verbose` + 管道 + 管道调 1 MB ⇒ ❌ 还是裂 · + `--stream-mmap=4/8` ⇒ ❌ 还是裂
+#    ⇒ ⭐ **两样一起才裂** ✓（⚠️ 机制只是**推断**：驱动交出来的那块缓冲像**被覆写过**；⛔ 内核那半没验）
+#    ⭐ 而 `camv4l` 自己 V4L2 mmap 抓帧、**自己把【驱动的时间戳】报成同样形状的一行**
+#      （[D-041]/[D-042] 那条地基不动 ✓）⇒ camcap 那边**一个字不用改** ✓
+CAM_SRC_BIN="${CAM_SRC_BIN:-camv4l}"
 CAP_JOB=""        # ⚠️ 管道那个作业号（收工要连它下面的两个孩子一起收 —— 见 cap_kill）
 CAP_T0=""         # 这条流什么时候开的（µs）
 CAP_TO=""         # timeout 的秒数（租约秒数 + 余量）
 CAP_USED=0        # 这一程走的是不是 camcap 那条（1 = 是）
 CAP_TIMEOUT_PAD="${CAM_CAP_TIMEOUT_PAD:-5}"
+
+# ── ⭐⭐ V3：同一条帧流里**再分一路**给 VPU 编 H.264（[D-054]）──────────────
+#   ⭐ 第一性：`camcap` 那条已经把「每拍起进程」那个天花板拆掉了（原始帧 20 fps ✓），
+#      而 §1.1d 量过：**「人看」那条卡 5 帧/秒**、且**与分辨率无关** ⇒ 瓶颈在**编码那一步** ✓
+#      ⇒ 用 VPU 替它（🧪 实测：**每帧工作 3.45 ms**、20.2 fps ⇒ 对照软件 JPEG 的 14.7 ms ✓）
+#   ⚠️ 它**只在这个租约里活着**（⛔ 不等机、不常驻）：租约起建目录、结束删目录 ✓（低功耗准则 ✓）
+#   ⭐ 而"那条在不在流"就**靠目录在不在**看（webd/页面/判据都用这一条 ✓ 不用再传别的状态 ✓）
+CAM_H264="${CAM_H264:-1}"              # 1=开（默认 ✓ 它是「人看」那条的升级）· 0=关（退回只有 JPEG ✓）
+CAM_H264_BIN="${CAM_H264_BIN:-camh264}"
+CAM_H264_FPS="${CAM_H264_FPS:-20}"
+CAM_H264_BPS="${CAM_H264_BPS:-1500000}"
+CAM_H264_KEEP="${CAM_H264_KEEP:-60}"   # ⭐ 环形保留多少个包（≈3 秒 @20fps ✓，⛔ 别撑爆 tmpfs ✗）
+# ── ⭐⭐ 白平衡 / 饱和度（[D-059]）：「人看」那条**要有颜色** ──────────────
+#   🧪 2026-12-19 量的：这个栈**没接 Rockchip 那套 3A** ⇒ 传感器 RAW 直出 ⇒ **发绿 + 发闷** ✗
+#      （那一帧 U 均值 117.7 · V 均值 124.7 —— 中性该是 128 ✓ 而色度信息**是在的** ✓）
+#   ⭐ 做法 = 灰世界白平衡（把 U/V 均值拉回 128，带上下限 + 时间平滑）+ 一点饱和度 ✓
+#   ⚠️ 它**只改「人看」这一支的输出** ⇒ 算法那条读的 raw **一个字节没动** ✓
+#   ⚠️ 想关掉就 `CAM_H264_WB=0`（颜色会回到"发绿"那样 ✓）
+CAM_H264_WB="${CAM_H264_WB:-1}"        # 1 = 开（默认 ✓）· 0 = 关
+CAM_H264_SAT="${CAM_H264_SAT:-1.35}"   # 饱和度（1 = 原样 · 越大越艳 · ⛔ 别超过 ~2 会假）
+#   ⚠️ 路径**照本脚本自己的形状**（每个路径一个变量 + `CAM_xxx` 可覆盖 ✓）——
+#      🧪 2026-12-17 我第一版写成 `$RUN/h264`（照 camcap 那套命名**想当然** ✗）⇒ 本脚本**没有 `RUN`** ✗
+#      ⇒ `set -u` 当场把它顶出来（`RUN: unbound variable` ⇒ **退出 1** ⇒ systemd 重启了它 ✓）
+#      🔁 教训：**要用的变量先去 grep 它存不存在**，⛔ 别照另一处的命名想当然 ✓
+H264_DIR="${CAM_H264_DIR:-/run/camd/h264}"
+H264_ON=0                              # ⭐ 1 = 这条租约里 H.264 在流（租约结束按它删目录 ✓）
+
+# ── ⭐⭐ 传感器模式（[D-055]）：「流」那条**按需切到高帧率那一档** ────────────
+#   ⭐ 为什么要有它（🧪 2026-12-18 逐档请求量出来的）：这颗 sensor 在这个内核里**只有两档** ——
+#       3280x2464（全幅 · **21.16 fps**）· 1920x1080（**29.95 fps**）——
+#       而**尺寸拧不动**（blanking 的 min=max ✓）⇒ ⛔ **想上 30 fps 只有换模式这一条路** ✓
+#   ⭐ 而这是**取舍**（不是白拿的）：1080p 那一档是**裁**出来的 ——
+#       视野只剩水平 59% · 垂直 43%（拿两张实拍图做拟合量的，⛔ 不是照源码表猜的 ✓）
+#       ⇒ · **「流」**（要平滑、能忍窄一点）⇒ 走高帧率那一档 ✓
+#         · **「抓一张」/「盯着看」**（要视野）⇒ 走全幅那一档 ✓
+#   ⚠️⚠️ **代码默认一个都不切**（空 = 行为一字不变 ✓）—— 这台机器要哪一档，写在 `machine.conf` ✓
+#   ⚠️ 两档都**按尺寸**写（⛔ 不写 mbus 码）：码从媒体图上现读（它是"这颗 sensor 怎么接的"，不是用的人该记的 ✓）
+SENSOR_FMT="${CAM_SENSOR_FMT:-}"                # 「抓一张」/盯着看那条（空 = 不切）
+STREAM_SENSOR_FMT="${CAM_STREAM_SENSOR_FMT:-}"  # 「流」那条（空 = 不切）
+# ⚠️⚠️ **流的输出尺寸要跟着那一档的比例**：1080p 是 16:9，灌进 4:3 的输出会被**纵向拉 1.33 倍**
+#    （🧪 量出来的：放大倍率正好等于"全宽缩放" ⇒ ISP **没裁、是拉伸** ✓）⇒ 流那条默认跟 `CAM_STREAM_W/H` ✓
+STREAM_W="${CAM_STREAM_W:-}"; STREAM_H="${CAM_STREAM_H:-}"
+[ -n "$STREAM_W" ] || STREAM_W="$W"
+[ -n "$STREAM_H" ] || STREAM_H="$H"
+SENSOR_WANT=""     # ⭐ 这一程要哪一档（snap / cap_start 开工前按它切 ⇒ 幂等 + 自愈 ✓）
+SENSOR_NOW=""      # 现在**实际**是哪一档（给 watch.txt / 判据看 ✓）
+SENSOR_OK=""       # 1 = 要的那一档真的生效了 · 0 = 没生效（⛔ 不静默 ✓）
+SENSOR_LEASE=""    # 上一程租约跑在哪一档（⛔ 收工"切回去"时**不许把它冲掉** ✓ 判据要读它）
+SENSOR_LEASE_OK=""
 
 # ── ⭐⭐ 软件 AE（自适应曝光）：一个反馈环，不是"试几档挑最好" ──────────
 #   ⚠️ 为什么不用 rkaiq：参考实现**量过** —— rkaiq 做白平衡/色彩矩阵/gamma/降噪，
@@ -327,6 +385,82 @@ jpeg_publish() {
     return 0
 }
 
+# ── ⭐⭐ 传感器那一档：找它 · 读它 · 切它（[D-055]）────────────────────────
+#
+#   ⚠️⚠️ 这一套的判据是【它回了什么】，⛔ **不是退出码** —— 🧪 2026-12-18 我第一版把实体名
+#      少写了个前缀（`imx219 2-0010` vs 图上那个 `m00_b_imx219 2-0010`）⇒ 媒体图里找不到 ⇒
+#      三个尺寸**全报 EINVAL**，而我把"报错"读成了"这档驱动不支持" ✗
+#      （⛔ 差点据此下了个错结论 —— ✅ 一个"把现在这个值再设一遍"的对照实验当场戳穿 ✓）
+#
+#   ⭐ 实体名怎么找：**按"subtype Sensor"自己认**（⛔ 不写型号 —— 那是这颗芯片的事，
+#      而且图上那个名字带 `m00_b_` 前缀，是 ISP 那条链路给的，⛔ 不是我们该假设的 ✓）
+#      找到 0 个 ⇒ 说没找到；找到 2 个以上 ⇒ **说不知道切哪个**（⛔ 别静默挑一个 ✓）
+sensor_find() {   # ⇒ SENSOR_MD / SENSOR_ENT / SENSOR_N（= 找到几个）
+    local m n=0 e
+    SENSOR_MD=""; SENSOR_ENT=""; SENSOR_N=0
+    command -v media-ctl >/dev/null 2>&1 || return 0
+    for m in /dev/media*; do
+        [ -e "$m" ] || continue
+        # ⚠️ 按【实体行】取（图上那行长这样：`- entity 76: m00_b_imx219 2-0010 (1 pad, …)`）
+        e=$(media-ctl -d "$m" -p 2>/dev/null | grep -B 1 'subtype Sensor' \
+            | sed -n 's/^- entity [0-9][0-9]*: \(.*\) ([0-9][0-9]* pad.*/\1/p' | head -1)
+        if [ -n "$e" ]; then n=$((n + 1)); SENSOR_MD="$m"; SENSOR_ENT="$e"; fi
+    done
+    SENSOR_N="$n"
+    return 0
+}
+
+# ⭐ 现在那一档（从**这个实体的块里**读 —— ⛔ 别拿名字去全文 grep：
+#    别的实体（CSI/ISP）的链路行里**也会出现这个名字** ✗）
+sensor_fmt_now() {   # ⭐ 从【标准输入】读 `media-ctl -p` 那份 ⇒ 打一行 `CODE/WxH`（读不到 ⇒ 空）
+    awk -v want="$SENSOR_ENT" '
+        $1 == "-" && $2 == "entity" { inblk = (index($0, ": " want " (") > 0) }
+        inblk && match($0, /fmt:[A-Za-z0-9_]+\/[0-9]+x[0-9]+/) {
+            print substr($0, RSTART + 4, RLENGTH - 4); exit
+        }'
+}
+
+# ⭐⭐ 把 sensor 切到某一档 —— **幂等**：已经是那一档就**一个寄存器都不碰** ✓
+#   ⚠️⚠️ 那句"不碰"是有用的、不是为了省事：切模式会**重写 sensor 的寄存器**，
+#      而软件 AE 刚调好的 exposure/gain 就在里面 ⇒ 白切一次可能把曝光冲掉 ✗
+#      （租约的顺序是：先切档 → 预抓一帧收敛 AE → 起流 ⇒ 起流那一步**绝不能**再碰它 ✓）
+#   ⭐ 用法：每条要开相机的路**自己声明一遍**（`SENSOR_WANT`）⇒ 上一程崩了也不会留怪状态 ✓
+sensor_apply() {   # sensor_apply <WxH>（空 = 什么都不切，只把"现在是什么"读出来）
+    local want="$1" cur code
+    SENSOR_NOW=""; SENSOR_OK=""
+    sensor_find
+    if [ "$SENSOR_N" -eq 0 ]; then
+        echo "⚠️ 媒体图上没找到 sensor（media-ctl 在不在？）—— 这一程照它现在那一档跑"
+        [ -n "$want" ] && SENSOR_OK=0
+        return 0
+    fi
+    if [ "$SENSOR_N" -gt 1 ]; then
+        echo "⚠️ 媒体图上有 $SENSOR_N 个 sensor ⇒ 不知道切哪一个（这一程不切）"
+        [ -n "$want" ] && SENSOR_OK=0
+        return 0
+    fi
+    cur=$(media-ctl -d "$SENSOR_MD" -p 2>/dev/null | sensor_fmt_now)
+    SENSOR_NOW="${cur#*/}"
+    [ -n "$cur" ] || { echo "⚠️ 读不到 sensor 现在那一档（媒体图的格式变了？）—— 这一程不切"; SENSOR_OK=0; return 0; }
+    [ -n "$want" ] || { SENSOR_OK=1; return 0; }        # 没人要求切 ⇒ 只报现状 ✓
+    if [ "$SENSOR_NOW" = "$want" ]; then
+        SENSOR_OK=1                                     # ⭐ 已经就是它 ⇒ **不动** ✓（别把 AE 的账冲掉）
+        return 0
+    fi
+    code="${cur%%/*}"                                   # mbus 码从图上现读（⛔ 不写在配置里）
+    media-ctl -d "$SENSOR_MD" --set-v4l2 "\"$SENSOR_ENT\":0[fmt:$code/$want]" >/dev/null 2>&1
+    cur=$(media-ctl -d "$SENSOR_MD" -p 2>/dev/null | sensor_fmt_now)
+    SENSOR_NOW="${cur#*/}"
+    if [ "$SENSOR_NOW" = "$want" ]; then
+        SENSOR_OK=1
+        echo "  ⭐ sensor 切到 $want（视野/帧率都跟着它变 ✓）"
+    else
+        SENSOR_OK=0
+        echo "⚠️ sensor 要 $want 没切成 —— 现在读到的是 ${SENSOR_NOW:-（读不到）}（这一程按它跑；⛔ 不静默）"
+    fi
+    return 0
+}
+
 # ⭐ 模式的"配置寄存器"：启动写一行、`cmd=mode` 改它
 #    ⚠️ `source=` 记的是**谁定的**（default=配置 / req=请求）—— 切换要**有记录** ✓
 mode_write() {   # mode_write <default|req>
@@ -350,6 +484,13 @@ watch_write() {   # watch_write <state> [reason]
             'BEGIN{ printf "%.1f", f / (u / 1000000) }')
         line="$line mode=stream stream_frames=$STREAM_FRAMES stream_fps=$sfps"
     fi
+    # ⭐⭐ sensor 那一档（[D-055]）—— 两个键是**两件事**（⛔ 别合成一个：
+    #    "这一程用哪一档"和"现在哪一档"在收工那一刻**正好不一样** ✓）：
+    #      · `sensor=` / `sensor_ok=` = **这一程（租约）跑在哪一档** · 要的那档真生效了没有
+    #        （⛔ 收工"放回全幅"时**不许**把它冲掉 —— 判据读的就是它 ✓）
+    #      · `sensor_now=` = **现在**那一档（收工放回以后它跟着变 ⇒ "真的切回去了"看得见 ✓）
+    [ -n "$SENSOR_LEASE" ] && line="$line sensor=$SENSOR_LEASE sensor_ok=$SENSOR_LEASE_OK"
+    [ -n "$SENSOR_NOW" ] && line="$line sensor_now=$SENSOR_NOW"
     put "$line" "$WATCH"
 }
 
@@ -382,14 +523,28 @@ watch_start() {   # watch_start <秒> <fps> <mode>（mode 空/其它 = snap；st
     clock_now
     WATCH_END_US=$(( CLOCK_US + secs * 1000000 ))
     WATCH_NEXT_US="$CLOCK_US"        # ⭐ 立刻抓第一帧（"点了就开始"）
+    # ⭐⭐ 这一程要哪一档（[D-055]）：
+    #    · 「流」而且走 camcap（输出尺寸能跟着那一档的比例走）⇒ 高帧率那一档 ✓
+    #    · 其余（抓一张 / 盯着看 / 老家那条流）⇒ 全幅那一档（要视野 ✓）
+    #    ⚠️ 老家那条流的输出尺寸是固定的 `W×H`（FRAME_BYTES 也按它算）⇒ 它**不切** ✓ 会说出来 ✓
+    if [ "$WATCH_MODE" = stream ] && [ "$CAP_USED" = 1 ] && [ -n "$STREAM_SENSOR_FMT" ]; then
+        SENSOR_WANT="$STREAM_SENSOR_FMT"
+    else
+        SENSOR_WANT="$SENSOR_FMT"
+        if [ "$WATCH_MODE" = stream ] && [ -n "$STREAM_SENSOR_FMT" ]; then
+            echo "  ⚠️ 走的是老家那条流（没有 $CAP_BIN？）⇒ sensor 那一档**不切**（输出还是 ${W}×${H} ✓）"
+        fi
+    fi
+    sensor_apply "$SENSOR_WANT"      # ⭐ 租约**开始就切**（不是等第一次抓帧 —— 那一下的账要算给流 ✓）
+    SENSOR_LEASE="$SENSOR_WANT"; SENSOR_LEASE_OK="$SENSOR_OK"
     if [ "$WATCH_MODE" = stream ]; then
         if [ "$CAP_USED" = 1 ]; then
-            echo "租约开始（**流** · $CAP_BIN）：${secs} 秒（在一台进程里出图；「每段 N 帧」那套不用了）"
+            echo "租约开始（**流** · $CAP_BIN）：${secs} 秒（在一台进程里出图；「每段 N 帧」那套不用了）· 输出 ${STREAM_W}×${STREAM_H} · sensor ${SENSOR_NOW:-?}"
         else
             echo "租约开始（**流**）：${secs} 秒 · 每段 ${STREAM_CHUNK} 帧（⭐ 能到多少看驱动给的边际）"
         fi
     else
-        echo "租约开始：${secs} 秒 · ${fps} fps（请求里写的 $req；上限 $WATCH_MAX_FPS）"
+        echo "租约开始：${secs} 秒 · ${fps} fps（请求里写的 $req；上限 $WATCH_MAX_FPS）· sensor ${SENSOR_NOW:-?}"
     fi
     watch_write watching ""
 }
@@ -401,6 +556,10 @@ watch_stop() {   # watch_stop <原因>（timeout = 自停 · manual = 人按停 
     stream_kill
     rm -f "$STREAM_FILE.tmp"
     WATCH_END_US=""; WATCH_NEXT_US=""
+    # ⭐⭐ 收工把 sensor **放回全幅那一档**（[D-055]）—— ⛔ 别把"这一程用过的窄档"留给「抓一张」✗
+    #    ⚠️ 放回要在 watch_write 之前：那一行里的 `sensor_now=` 记的就是"现在这一档" ✓
+    SENSOR_WANT="$SENSOR_FMT"
+    sensor_apply "$SENSOR_FMT"
     watch_write idle "$reason"
     echo "租约结束（$reason）：这一程抓了 $WATCH_FRAMES 帧（失败 $WATCH_FAILED）"
 }
@@ -409,6 +568,12 @@ snap() {
     local snap_t0
     SNAP_OK=0          # ⭐ 给调用方看的（租约要数"成了几帧、废了几帧"）
     clock_now; snap_t0="$CLOCK_US"   # ⭐ 这一帧从这一刻算起（下面写进 status.txt 的 snap_us）
+    # ⭐⭐ 抓帧之前先声明要哪一档（[D-055]）—— 幂等：已经是那一档就一个寄存器都不碰 ✓
+    #    ⚠️⚠️ 放在**这个位置**是有原因的：必须在 AE 之前（AE 的 exposure/gain 是按**这一档的帧长**
+    #       调出来的 —— 切档会重写 sensor 寄存器，那些值就白调了 ✗）
+    #    ⚠️ 于是「流」那条的预抓一帧也是按**流那一档**收敛的 ✓（对，图会比 4:3 输出"拉长"一点 ——
+    #       那是这一帧的过渡态，紧接着 camcap 就接管了 ✓）
+    sensor_apply "$SENSOR_WANT"
     status "state=capturing"
 
     # ── ⭐⭐ 软件 AE：抓住一帧 → 量平均亮度 → 按【割线法】调增益 → 再来 ──
@@ -614,21 +779,58 @@ cap_available() { command -v "$CAP_BIN" >/dev/null 2>&1; }
 cap_start() {
     rm -f "$TS_FILE"
     clock_now; CAP_T0="$CLOCK_US"
-    { timeout "$CAP_TO" v4l2-ctl -d "$DEV" \
-        --set-fmt-video="width=$W,height=$H,pixelformat=NV12" \
-        --stream-mmap --stream-to=- --verbose 2> "$TS_FILE" \
-      | "$CAP_BIN" "$W" "$H" "$OUT" "$JPG" "$STATUS" "$JPG_SCALE" "$LIVE_HZ" "$JPG_QUALITY" "$TS_FILE"
-    } &
+    # ⭐⭐ sensor 那一档**再声明一遍**（[D-055]）—— 幂等 ⇒ 通常什么都不做；
+    #    留在这儿是为了"万一预抓那一帧没跑、或者别人动过它"时这条流仍然是它要的样子 ✓
+    #    ⚠️ 它**不会**把 AE 调好的曝光冲掉：已经是那一档 ⇒ `sensor_apply` 一个寄存器都不碰 ✓
+    sensor_apply "$SENSOR_WANT"
+    # ⭐⭐ V3：分一路给 VPU 编 H.264（[D-054]）—— ⚠️ **用 camcap 的 `--tee-cmd`、
+    #    ⛔ 不是 shell 的 `tee >(...)`**：后者那个出口**死了没人收** ⇒ 留孤儿 ✗
+    #    （而"收工无残留"正是 camcap 的判据之一 ✓ ⇒ 进程生死归它管才干净 ✓）
+    #   ⚠️⚠️ 尺寸用 `STREAM_W/H`（⛔ 不是 `W/H`）：这条流可能跑在 16:9 那一档上，
+    #      而 1080p 灌进 4:3 的输出会被**纵向拉伸** ✗（[D-055] · 量过 ✓）
+    local cap_args=( "$CAP_BIN" "$STREAM_W" "$STREAM_H" "$OUT" "$JPG" "$STATUS" "$JPG_SCALE" "$LIVE_HZ" "$JPG_QUALITY" "$TS_FILE" )
+    H264_ON=0
+    if [ "$CAM_H264" = 1 ] && command -v "$CAM_H264_BIN" >/dev/null 2>&1; then
+        H264_ON=1
+        rm -rf "$H264_DIR"; mkdir -p "$H264_DIR"
+        # ⚠️ 整条命令**作为一个参数**传进去（camcap 会用 `sh -c` 跑它 ✓）
+        local h264_cmd="$CAM_H264_BIN $STREAM_W $STREAM_H $CAM_H264_FPS $CAM_H264_BPS --out-dir $H264_DIR --keep $CAM_H264_KEEP"
+        # ⭐ [D-059] 白平衡 / 饱和度（默认开 ✓ 想关就 CAM_H264_WB=0）
+        [ "$CAM_H264_WB" = 1 ] || h264_cmd="$h264_cmd --no-wb"
+        h264_cmd="$h264_cmd --sat $CAM_H264_SAT"
+        cap_args+=( "--tee-cmd" "$h264_cmd" )
+        echo "  ⭐ H.264 那条也开着（$CAM_H264_BIN $STREAM_W×$STREAM_H @${CAM_H264_FPS} ⇒ $H264_DIR，环形 $CAM_H264_KEEP 个）"
+    elif [ "$CAM_H264" = 1 ]; then
+        echo "  ⚠️ 没有 $CAM_H264_BIN ⇒ 这次只有 JPEG 那条（⛔ 不静默：这条看得见 ✓）"
+    fi
+    # ⭐⭐ 上游用哪一支：**优先 `camv4l`**（干净 ✓）；⛔ 它不在才退回 `v4l2-ctl` 那条，
+    #    而且**当场说清会裂**（⛔ 不许"看着在跑、其实是坏的" ✗）
+    local src
+    if command -v "$CAM_SRC_BIN" >/dev/null 2>&1; then
+        src=( "$CAM_SRC_BIN" "$DEV" "$STREAM_W" "$STREAM_H" )
+    else
+        echo "  ⚠️ 没有 $CAM_SRC_BIN ⇒ 退回 v4l2-ctl 那条 —— ⚠️ **画面会裂**（[D-056]：--verbose + stdout 管道那条路 ✓）"
+        src=( v4l2-ctl -d "$DEV" \
+              --set-fmt-video="width=$STREAM_W,height=$STREAM_H,pixelformat=NV12" \
+              --stream-mmap --stream-to=- --verbose )
+    fi
+    { timeout "$CAP_TO" "${src[@]}" 2> "$TS_FILE" | "${cap_args[@]}"; } &
     CAP_JOB=$!
     echo "人看那条改走 $CAP_BIN：出图上限 ${LIVE_HZ}/秒（老那条是每拍 fork 一次 camjpeg）"
 }
 
 cap_kill() {   # ⚠️ 收工一定要调（不然租约结束了它还在流：占着设备、烧着电 ✗）
-    [ -n "$CAP_JOB" ] || return 0
-    if command -v pkill >/dev/null 2>&1; then pkill -P "$CAP_JOB" 2>/dev/null; fi
-    kill "$CAP_JOB" 2>/dev/null
-    wait "$CAP_JOB" 2>/dev/null
-    CAP_JOB=""
+    # ⭐ H.264 那个目录**跟着这条租约的命**：删掉它 = "那条不再在流"（webd/页面靠它判 ✓）
+    #    ⚠️ 先删目录、再杀进程？⇒ ⭐ **反过来**：先杀（camcap 会把它那个 tee 孩子收干净 ✓），
+    #       再删目录 ⇒ 免得"目录已经没了、孩子还在写"那零点几秒的错位 ✓
+    if [ -n "$CAP_JOB" ]; then
+        if command -v pkill >/dev/null 2>&1; then pkill -P "$CAP_JOB" 2>/dev/null; fi
+        kill "$CAP_JOB" 2>/dev/null
+        wait "$CAP_JOB" 2>/dev/null
+        CAP_JOB=""
+    fi
+    [ "$H264_ON" = 1 ] && rm -rf "$H264_DIR"
+    H264_ON=0
     return 0
 }
 
@@ -682,6 +884,12 @@ stream_finish_chunk() {   # 收一段的账 —— ⚠️ 只在它【已经退�
     rm -f "$STREAM_FILE.tmp" "$OUT.tmp"
 }
 
+# ⭐⭐ 起来先把 sensor **放回全幅那一档**（[D-055]）—— 上一程崩了可能把它留在窄档上，
+#    而「抓一张」那条**要的就是全幅**（视野）⇒ 这个不变量是"空着的时候 = 全幅" ✓
+#    ⚠️ `SENSOR_FMT` 没配 ⇒ 一个寄存器都不碰，只把"现在哪一档"读出来 ✓
+SENSOR_WANT="$SENSOR_FMT"
+sensor_apply "$SENSOR_FMT"
+
 # ⭐ 启动时先写一次「还没抓过帧」—— ⚠️⚠️ **这一行不能少**：
 #    🧪 2026-12-08 我在重写主循环时**把它一起替换掉了** ⇒ 一重启就没有 `status.txt`，
 #    面板看不到"未接入"、判据还会报 ❌（⭐ 是"重写循环顺手带走一行"这类错）
@@ -692,7 +900,8 @@ watch_write idle never
 mode_write default
 
 # ⚠️ 兜底：脚本一退出就把后台那支流收掉（systemd 也会杀整个 cgroup，但⛔ 别指望它）
-trap 'stream_kill; cap_kill' EXIT
+# ⭐ sensor 也一并放回全幅那一档（[D-055]）—— ⛔ 别让"这一程用过的高帧率档"留在机器上 ✓
+trap 'stream_kill; cap_kill; sensor_apply "$SENSOR_FMT"' EXIT
 
 # ⭐⭐ 主循环 —— ⛔ **不是照 audiod 每圈都写**：这里**每圈只把账算在内存里**，
 #    每 LOOP_EVERY 圈（默认 30 ≈ 15 秒）才落一次盘（三个理由见上面「这个环的账」那段）。

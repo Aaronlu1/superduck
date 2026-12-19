@@ -168,6 +168,15 @@ for _k in $(sed -n 's/^env\.\([A-Za-z0-9_-][A-Za-z0-9_-]*\) *=.*/\1/p' "$CONF");
 done
 
 VER="$(head -1 "$ROOT/VERSION" 2>/dev/null | tr -d '[:space:]')"
+# ⚠️⚠️ **这个 `COMMIT` 记的是「这份包来自哪个仓库」，⛔ 不是「上游是谁」**（🧪 2026-12-17 · 对面量出来的）：
+#   `$ROOT` = **本脚本所在的那个仓库** ⇒ 平台这儿 = radxa 的 commit ✓；
+#   而**消费者**那边，生成器住在 `runtime/` 里、那份快照**住在他们的仓库里**
+#   ⇒ ⭐ 他们打出来的包里 `commit=` 记的是**他们的** commit ✓（🧪 他们实测 `4d715f6` = SuperDuck 的，
+#      ⛔ 不是上游那个 `8799318` ✗）
+#   ⇒ ⭐ **"这批代码从哪个上游来的"在包的元数据里查不到**（只剩消费者台账那一处 ✓）
+#   ⭐ 判定：**"记自己那一侧"是对的** ✓ ⇒ ⛔ 不改行为 —— 只把「**它指哪一侧**」写清楚（字段名原来没说 ✓）
+#   ⏳ 若消费者想让包自己带上上游：可以加一个**可选**的 `upstream_commit=`（由 `SCENARIO_UPSTREAM_COMMIT` 传 ✓）
+#      ⚠️ 那是新特性 ⇒ 归用户拍（**现在没做** ✓）
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 CDATE="$(git -C "$ROOT" log -1 --format=%cI 2>/dev/null || echo 1970-01-01T00:00:00+00:00)"
 if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then DIRTY=yes; else DIRTY=no; fi

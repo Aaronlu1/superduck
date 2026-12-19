@@ -9,12 +9,29 @@ use crate::*;
 ///
 /// ⭐ 为什么要单独一页：首页每 5 秒自动刷新 —— 动作要是挂在首页上，
 ///    就会被**每 5 秒重复触发一次**。这样"点一次 = 做一次"。
-pub(crate) fn render_action(title: &str, note: &str, wait: u64) -> String {
+/// ⭐ 这一页"办完事回哪儿去"（默认回面板 ✓）——
+///   ⛔ **只认白名单**（`/` `/h264` `/stream` `/live`）：`back=` 是**从查询串来的值**，
+///   直接拿去拼跳转就是**开放跳转** ✗（同"来自浏览器的值进代码前先处理"那条准则 ✓）
+fn back_of(q: &str) -> &'static str {
+    let want = q
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("back="))
+        .map(url_decode)
+        .unwrap_or_default();
+    match want.as_str() {
+        "/h264" => "/h264",
+        "/stream" => "/stream",
+        "/live" => "/live",
+        _ => "/",
+    }
+}
+
+pub(crate) fn render_action(title: &str, note: &str, wait: u64, back: &str) -> String {
     format!(
         r#"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="{wait}; url=/">
+<meta http-equiv="refresh" content="{wait}; url={back}">
 <title>{title}</title>
 <style>
   body {{ margin:0; background:#0b0b0b; color:#efefef;
@@ -32,7 +49,7 @@ pub(crate) fn render_action(title: &str, note: &str, wait: u64) -> String {
 
 pub(crate) fn do_action(s: &mut TcpStream, cmd: &str, title: &str, note_ok: &str, wait: u64) -> std::io::Result<()> {
     let body = match write_request(&request_line(cmd, now_ms())) {
-        Ok(()) => render_action(title, note_ok, wait),
+        Ok(()) => render_action(title, note_ok, wait, "/"),
         Err(e) => render_action(
             "⚠️ 请求没发出去",
             &format!(
@@ -42,6 +59,7 @@ pub(crate) fn do_action(s: &mut TcpStream, cmd: &str, title: &str, note_ok: &str
                 html_escape(&e.to_string())
             ),
             8,
+            "/",
         ),
     };
     respond(s, 200, "text/html; charset=utf-8", &body)
@@ -110,17 +128,19 @@ fn watch_params(q: &str) -> Result<(u32, String, String), String> {
 }
 
 pub(crate) fn action_watch(s: &mut TcpStream, q: &str) -> std::io::Result<()> {
+    let back = back_of(q);
     let body = match watch_params(q) {
         Err(msg) => render_action(
             "⚠️ 这条请求没收下",
             &format!("{}（⛔ 什么都不写）", html_escape(&msg)),
             6,
+            back,
         ),
         Ok((secs, fps, mode)) => {
             let line = format!("ts={} cmd=watch secs={}{}{}", now_ms(), secs, fps, mode);
             match write_request_to(CAM_REQ, &line) {
                 Ok(()) => render_action(
-                    "👀 开始看…",
+                    "🎬 开始看…",
                     &format!(
                         "看 <b>{secs} 秒</b>{}。⭐ <b>到点它会自己停</b>（⛔ 不用记得关）—— \
                          这期间摄像头那块会跟着换帧。<br>\
@@ -128,11 +148,13 @@ pub(crate) fn action_watch(s: &mut TcpStream, q: &str) -> std::io::Result<()> {
                         fps
                     ),
                     2,
+                    back,
                 ),
                 Err(e) => render_action(
                     "⚠️ 请求没发出去",
                     &format!("写不了 <code>{CAM_REQ}</code>：{}", html_escape(&e.to_string())),
                     8,
+                    back,
                 ),
             }
         }
@@ -141,13 +163,15 @@ pub(crate) fn action_watch(s: &mut TcpStream, q: &str) -> std::io::Result<()> {
 }
 
 /// 「停止看」—— ⚠️ 它只是**提前**结束；⛔ 不靠它兜底（兜底是租约自己的超时）
-pub(crate) fn action_watch_stop(s: &mut TcpStream) -> std::io::Result<()> {
+pub(crate) fn action_watch_stop(s: &mut TcpStream, q: &str) -> std::io::Result<()> {
+    let back = back_of(q);
     let body = match write_request_to(CAM_REQ, &format!("ts={} cmd=stop", now_ms())) {
-        Ok(()) => render_action("■ 停了", "已经让它别看了。", 2),
+        Ok(()) => render_action("■ 停了", "已经让它别看了。", 2, back),
         Err(e) => render_action(
             "⚠️ 请求没发出去",
             &format!("写不了 <code>{CAM_REQ}</code>：{}", html_escape(&e.to_string())),
             8,
+            back,
         ),
     };
     respond(s, 200, "text/html; charset=utf-8", &body)
@@ -159,11 +183,13 @@ pub(crate) fn action_cam(s: &mut TcpStream) -> std::io::Result<()> {
             "📷 正在抓帧…",
             "抓完这一页会自己更新（新帧带新的时间戳，图会跟着换）。",
             5,
+            "/",
         ),
         Err(e) => render_action(
             "⚠️ 请求没发出去",
             &format!("写不了 <code>{CAM_REQ}</code>：{}", html_escape(&e.to_string())),
             8,
+            "/",
         ),
     };
     respond(s, 200, "text/html; charset=utf-8", &body)
@@ -238,6 +264,131 @@ pub(crate) fn mjpeg_part(bound: &str, jpeg: &[u8], mono_us: u64) -> Vec<u8> {
 }
 
 /// `?token=` 那个（⚠️ `<img>` 加不了请求头 ⇒ 只能走 URL ⇒ token 得注进页面 ✓）
+// ── ⭐⭐ H.264 那条流（[D-054]）：端点 + 页面 ─────────────────────────────
+
+/// `/api/h264?since=N` —— **只回比 N 新的那几个包** ✓（页面靠轮询它拿流 ✓）
+///
+/// ⚠️⚠️ **为什么不是 JSON**（⭐ 本仓自己的规矩，见 `http.rs` 那段注释）：
+///    webd **零依赖** ⇒ 手写 JSON 就得**自己做转义**（"容易出洞" ✗）⇒
+///    ⭐ 这里回 **`text/plain` 定长帧**，每个字段**天然不需要转义** ✓：
+///
+/// ```text
+///   LIVE 1                 ← 0 = 那条没在流（`camd` 租约结束会把目录删掉 ✓）
+///   LAST 123               ← 目前最新的序号（页面拿它当下一轮的 since ✓）
+///   C 123 0 82770400 6580  ← idx · eoi · ts_us · 负载字节数
+///   <base64>               ← 负载（base64 里没有引号/反斜杠 ⇒ ⛔ 不用转义 ✓）
+/// ```
+/// ⚠️ 页面那边**只读这几行 + 取一行 base64** ⇒ 不需要 JSON 解析器 ✓（同 `/api/work` 那套思路 ✓）
+pub(crate) fn serve_h264_api(s: &mut TcpStream, query: &str) -> std::io::Result<()> {
+    let since: u32 = query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == "since")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+
+    let mut out = String::new();
+    let dir = std::path::Path::new(CAM_H264_DIR);
+    if !dir.is_dir() {
+        // ⚠️ **如实说"没在流"**（⛔ 不是错误码 —— 那是正常状态：没人要就不出 ✓）
+        out.push_str("LIVE 0\nLAST 0\n");
+        return respond(s, 200, "text/plain; charset=utf-8", &out);
+    }
+    // ⭐ 文件名是 **6 位补零**的 ⇒ **字典序就是数字序** ✓（⛔ 不用解析再排 ✓）
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|it| it.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.retain(|n| n.ends_with(".nal"));
+    names.sort();
+    let last: u32 = names.last().and_then(|n| n.trim_end_matches(".nal").parse().ok()).unwrap_or(0);
+    out.push_str(&format!("LIVE 1\nLAST {last}\n"));
+    // ⚠️ 一次最多回这么多：页面掉队时不至于把一条响应撑爆 ✓（它拿 `LAST` 追下一批 ✓）
+    //   ⭐⭐ `since` 的语义 = 「**我下一个想要的下标**」⇒ 用 **`>=`**（⛔ 不是 `>`）——
+    //      🧪 2026-12-17 第一版写成 `>` ⇒ **`since=0` 起步时把第 0 号包（那个 IDR）滤掉了** ✗
+    //      ⇒ 页面会"一直等到下一个关键帧"（默认 GOP=60 ⇒ **白等最多 3 秒** ✗）
+    const MAX: usize = 120;
+    let idx_of = |n: &String| n.trim_end_matches(".nal").parse::<u32>().ok();
+    let fresh: Vec<&String> = names.iter().filter(|n| idx_of(n).map(|i| i >= since).unwrap_or(false)).collect();
+    let skip = fresh.len().saturating_sub(MAX);
+    for n in &fresh[skip..] {
+        let raw = match fs::read(dir.join(n)) { Ok(r) => r, Err(_) => continue };
+        // 头一行：`PKT <len> <eoi> <idx> <ts_us>`（camh264 写的那份 ✓）
+        let nl = match raw.iter().position(|b| *b == b'\n') { Some(i) => i, None => continue };
+        let head = String::from_utf8_lossy(&raw[..nl]);
+        let f: Vec<&str> = head.split(' ').collect();
+        if f.len() < 5 || f[0] != "PKT" { continue }
+        let payload = &raw[nl + 1..];
+        out.push_str(&format!("C {} {} {} {}\n", f[3], f[2], f[4], payload.len()));
+        out.push_str(&robot_core::ws::b64_encode(payload));
+        out.push('\n');
+    }
+    respond(s, 200, "text/plain; charset=utf-8", &out)
+}
+
+/// `/h264` —— ⭐ **看流那一页**（[D-054] 起 · [D-057] 改成 MSE）
+///
+/// ⭐⭐ 为什么用 **MSE（MediaSource + fMP4）**而不是 WebCodecs：
+///    WebCodecs **只在【安全上下文】里才有** ⇒ `http://<板子IP>` 拿不到 ⇒ **手机看不了** ✗
+///    而 `MediaSource` **两种上下文里都有**（🧪 localhost 与裸 IP 都 true）⇒ 裸地址直接开就能看 ✓
+///    ⚠️ 页面那一大堆封装的活（Annex-B ⇒ fMP4）在 `stream_page.js` 里 ——
+///       ⭐ 用 `include_str!` **编进二进制**（零依赖那条不变 ✓），而且**不用再转义 `{}`** ✓
+/// ⚠️ 播不了的时候**自动换 JPEG 那条**（`/cam.mjpg` 是 `<img>`、任何浏览器都能显示 ✓）
+///    ⇒ ⛔ 绝不"黑屏不说" ✓（页面自己会写清走的哪条、为什么）
+pub(crate) fn serve_h264_page(s: &mut TcpStream, q: &str) -> std::io::Result<()> {
+    let token = cam_token();
+    /* ⭐⭐ 这一页的**变体全是参数**（用户 2026-12-19 定的：面板少按钮、变体走参数 ✓）：
+     *   `?play=mjpeg`   强制走 JPEG 那条（浏览器不支持 MSE / 想省事时用 ✓）
+     *   `?secs=`/`mode=` 只在"▶ 开始看"那个链接里用（默认从配置读 ✓）*/
+    let forced = q.split('&').any(|kv| kv == "play=mjpeg");
+    let secs = cfg("WEBD_CAM_SECS")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| (1..=600).contains(v))
+        .unwrap_or(30);
+    let mode = match cfg("WEBD_CAM_MODE").as_deref() {
+        Some("snap") => "snap",
+        _ => "stream",
+    };
+    let body = format!(
+        r#"<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>看流（H.264 · VPU）</title>
+<style>
+ body {{ margin:0; background:#0b0b0b; color:#efefef;
+        font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }}
+ .wrap {{ max-width:860px; margin:0 auto; padding:16px 14px; }}
+ video, img {{ width:100%; background:#000; border:1px solid #242424; display:block; }}
+ .note {{ color:#9c9c9c; }} .bad {{ color:#ef4b4b; }}
+</style></head><body><div class="wrap">
+<h3>看流（H.264 · VPU 编码）</h3>
+<p class="note" id="ops">
+  <a href="/watch?secs={secs}&mode={mode}&back=%2Fh264">▶ 开始看（{secs} 秒 · {mode_txt}）</a> ·
+  <a href="/watch?secs={secs}&mode=snap&fps=1&back=%2Fh264">省电地看（1 fps）</a> ·
+  <a href="/watch-stop?back=%2Fh264">■ 停</a> ·
+  <a href="/h264{other}">强制 JPEG</a>
+</p>
+<p class="note">板子**只在租约里**出流 —— 上面那一排就是这条租约的**参数**（⛔ 面板上不再堆按钮 ✓）</p>
+<p id="st" class="note">…</p>
+<video id="v" muted autoplay playsinline></video>
+<img id="img" alt="正在等第一帧…" style="display:none">
+<p class="note" id="hint"></p>
+<script>
+window.RS_TOKEN = "{token}";
+window.RS_FORCE_MJPEG = {forced};
+{js}
+</script></div></body></html>
+"#,
+        token = token,
+        js = include_str!("stream_page.js"),
+        secs = secs,
+        mode = mode,
+        mode_txt = if mode == "snap" { "省电" } else { "30 fps" },
+        other = if forced { "" } else { "?play=mjpeg" },
+        forced = forced
+    );
+    respond(s, 200, "text/html; charset=utf-8", &body)
+}
+
 fn cam_token() -> String {
     // ⚠️⚠️ **要 base64** —— 凭据文件里是 `user:pass`，而 Basic 那一头要的是它的 base64 ✓
     //    🧪 我第一版把**原文**注进了页面 ⇒ 浏览器拿 `?token=k:xxxx` 去问 ⇒ 服务端拼成

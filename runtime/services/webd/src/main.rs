@@ -750,7 +750,7 @@ VERSION=\"0.1.0\"
     fn 动作页要能自己跳回首页() {
         // ⭐ 这是"点一次只做一次"的关键：首页每 5 秒自刷，动作不能挂在首页上，
         //    所以动作页必须自己跳回去。
-        let h = render_action("🎙 正在录音…", "录 5 秒", 9);
+        let h = render_action("🎙 正在录音…", "录 5 秒", 9, "/");
         assert!(h.contains("url=/"), "要有跳回首页的 refresh：{h}");
         assert!(h.contains("content=\"9;"));
         assert!(h.contains("回状态页"));
