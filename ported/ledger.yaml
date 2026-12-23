@@ -36,35 +36,46 @@
 
 max_changed_lines: 5
 
+# ⭐⭐ 2026-12-23 · **第 5 次重移植**（钉 `radxa@ae78fb4`）—— 🧪 落后 **19 个文件**
+#   （6 个 webd 源 = 面板 UI · `board/camera/camd.sh` = 曝光按档 · `tools/verify-card.sh` = 判据拆三条
+#    · `tools/check-prebuilt-fresh.sh` + `verify-two-regions.sh` + `page-proxy-log.py` = 三个新工具
+#    · `Makefile` 的 `fresh` · 5 份 `cmemory/` · `docs/摄像头-方案.md`）
+#   ⭐ 这四笔正是**我们第 3 轮回传单**换来的（D-060/061/062/063）✓
+#   🧪 **R 判据 = 差 0**（物化 `ae78fb4` + 补丁集 5 处 ↔ `runtime/` 逐字节比；⚠️ 排除本地产物
+#      `cache/` `target/` `board/overlays/*.dtbo` —— ⚠️ 后者是**【本地编译的 dtbo】**：上游那份
+#      `board/overlays/.gitignore` 只跟踪 `.dts` ⇒ 与 cache/target 同类 ✓ 不是分叉 ✓）
+#   🧪 移植卫生补丁集：**5 处全部命中**（⛔ 没有一句"过期要人来跟"）⇒ `changed_lines` 不变 ✓
+#   🧪 判据：`make check` 全过 · `cargo test --workspace` 全过 · 平台 `check-consumer` 四条全过 ✓
+
 ported:
   - component: core
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: generic
     license: 未声明
     note: radxa 自己那条判据是"换设备、换平台都不改" ⇒ 通用
   - component: device
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: machine
     license: 未声明
     note: 飞特协议 + 寄存器 + 假躯体 —— "换舵机品牌/换传感器"才改 ⇒ 绑在这一类硬件上
   - component: services
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: generic
     license: 未声明
     note: robotd / webd / servoprobe —— 把 core+device 组装成能跑的东西；⚠️ 板级路径走 machine.conf
   - component: board
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: machine
     license: 未声明
@@ -75,8 +86,8 @@ ported:
       ⚠️ 而且上游 `eb609ae` 顺手给这一层补了 `machine.name` 这个槽（回传单 §1.0）
   - component: tools
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 3
     kind: machine
     license: 未声明
@@ -91,16 +102,16 @@ ported:
       ⭐ 这 3 行是"判据被搬到一个子目录里"那件事，⛔ 和"文档链接的死活"不是一件事（D-011）
   - component: sim
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: generic
     license: 未声明
     note: 控制环仿真（倒立摆）—— 与板子无关
   - component: build
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 0
     kind: machine
     license: 未声明
@@ -109,8 +120,8 @@ ported:
   #    ⚠️ 它们**不是组件**，是那条 15-迁移指南 说的"④宿主侧 · 知识"⇒ 判据用 generic
   - component: docs
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 1
     kind: generic
     license: 未声明
@@ -121,8 +132,8 @@ ported:
       （⛔ 入口文件不是知识、不跟着搬 —— ⚠️ 而且 `CLAUDE.md` 会被 agent 自动加载，放进来会把"这是哪个工程"读歪）
   - component: cmemory
     from: radxa_platform
-    commit: "8a608e9"
-    date: 2026-12-16
+    commit: "ae78fb4"
+    date: 2026-12-23
     changed_lines: 1
     kind: generic
     license: 未声明

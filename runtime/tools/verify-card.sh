@@ -544,6 +544,47 @@ if svc_on camd; then
     #      ⇒ 换过档的那一程下限 **25**（⛔ 不是"承诺 30"，是"换档要是没换来帧率，就是没生效"）
     wsensor=$(wval sensor); wsok=$(wval sensor_ok); wsmode=$(wval mode); wsfps2=$(wval stream_fps)
     wsn=$(wval sensor_now)
+    # ── ② 曝光 ≤【当前档】的帧长（[D-061] · 对面回传单第 3 轮 ① 量出来的）──────────
+    #   🧪 机制：曝光**超过帧长** ⇒ 驱动把帧**悄悄拉长** ⇒ 帧率掉（而**画面亮度几乎一样** ✓）
+    #      他们量的曲线（1080p 档 · 帧长 1766 行）：500–1766 ⇒ ~28 fps · 3000 ⇒ 16.8 ✗ · 4095 ⇒ 12.4 ✗
+    #   ⭐ 三样都**现读**：sensor 子设备的 exposure + vertical_blanking · 媒体图上那一档的高 ✓
+    #   ⚠️ 档的**高**取媒体图上 sensor 那一行的尺寸（⛔ 不看 ISP 的输出尺寸 —— 那是缩放后的 ✗）
+    sent=$(media-ctl -d /dev/media0 -p 2>/dev/null | grep -B 1 'subtype Sensor' \
+           | sed -n 's/^- entity [0-9][0-9]*: \(.*\) ([0-9][0-9]* pad.*/\1/p' | head -1)
+    if [ -n "$sent" ]; then
+        snode=$(media-ctl -d /dev/media0 -e "$sent" 2>/dev/null | head -1)
+        sexp=$(v4l2-ctl -d "$snode" --get-ctrl=exposure 2>/dev/null | sed 's/.*: *//')
+        sblk=$(v4l2-ctl -d "$snode" --get-ctrl=vertical_blanking 2>/dev/null | sed 's/.*: *//')
+        sh=$(media-ctl -d /dev/media0 -p 2>/dev/null | grep -A 7 "entity.*$sent" \
+             | grep -oE '/[0-9]+x[0-9]+' | head -1 | sed 's/^\///; s/x/ /')
+        shh=${sh##* }; sblk=${sblk:-0}; sexp=${sexp:-0}
+        if [ -n "$sexp" ] && [ -n "$shh" ]; then
+            flen=$(( shh + sblk ))
+            if [ "$sexp" -le "$flen" ]; then
+                ok "摄像头曝光上限" "⭐ 曝光 ${sexp} ≤ 帧长 ${flen}（档高 ${shh} + 消隐 ${sblk}）✓ —— 帧不会被人为拉长"
+            else
+                no "摄像头曝光上限" "⛔ 曝光 ${sexp} **超过帧长 ${flen}**（档高 ${shh} + 消隐 ${sblk}）—— 驱动会把帧悄悄拉长（🧪 对面量过：1080p 档曝光 3000 ⇒ 16.8 fps ✗）"
+            fi
+        else
+            warn "摄像头曝光上限" "读不到（exposure=${sexp:-?} 档高=${shh:-?}）⇒ **这一条没测**"
+        fi
+    else
+        warn "摄像头曝光上限" "媒体图上没找到 sensor ⇒ **这一条没测**"
+    fi
+
+    # ── ③ 「流」那条的**有效帧率**（⭐ 拆出来之后它才是一个**稳**的判据 ✓）──────────
+    #   ⚠️ 修 ② 之前这个数是"光照抽奖"✗（同一档 28.5 / 16.7 两种）；修完之后它该稳定在 ~28–30 ✓
+    #   ⛔ 只有跑完一程「流」租约才有这个数 ⇒ 没有就**如实说没测** ✓
+    if [ "$wsmode" = stream ] && [ -n "${wsfps2:-}" ]; then
+        if awk -v f="$wsfps2" 'BEGIN{ exit !(f >= 25) }'; then
+            ok "摄像头流的帧率" "⭐ 有效 ${wsfps2} fps（≥25 ✓ · 源的天花板 ~30）"
+        else
+            no "摄像头流的帧率" "⚠️ 有效只有 ${wsfps2} fps（< 25）—— 先看上面那条【曝光上限】（[D-061] 说那多半是它的锅 ✓）"
+        fi
+    else
+        warn "摄像头流的帧率" "这一程没跑过「流」租约 ⇒ **这一条没测**"
+    fi
+
     if [ "$wsmode" != stream ]; then
         note "    摄像头流的sensor档：上一程不是「流」租约（sensor=${wsensor:-?}）—— 跳过"
     elif [ -z "$wsensor" ]; then
@@ -557,10 +598,12 @@ if svc_on camd; then
             no "摄像头流的sensor档" "⛔ 要切到 ${sstream}，**没切成**（那一程跑在 ${wsensor:-?}）—— 去看 camd 的日志（媒体图上找不到 sensor？没有 media-ctl？）"
         elif [ "$wsensor" != "$sstream" ]; then
             no "摄像头流的sensor档" "⛔ **要的是 ${sstream}，实际跑在 ${wsensor}** —— 档没换上去（「流」那条会退回全幅的速度）"
-        elif awk -v f="${wsfps2:-0}" 'BEGIN{ exit !(f >= 25) }'; then
-            ok "摄像头流的sensor档" "⭐ 跑在 ${wsensor}（要的就是它 ✓）· 有效 ${wsfps2} fps · 收工放回 ${wsn:-?}"
         else
-            no "摄像头流的sensor档" "⚠️ 档换到 ${wsensor} 了，可**有效帧率只有 ${wsfps2:-0} fps**（换这一档就是要它 ≥25；全幅那档是 21）"
+            # ⭐ 这一条**只管"档换了没"**（[D-061] 拆出来的）——
+            #   ⚠️ 原来它还管"有效 fps ≥25"，而那个数**实际量的是"光照把 AE 引到哪个收敛点"** ✗
+            #      （🧪 对面 2026-12-20 量出来的：同一张卡同一个档，亮时 28.5 ✓ / 暗时 16.7 ✗）
+            #      ⇒ 帧率那件事**另立一条**（见下面 ③），曝光那件事见 ②
+            ok "摄像头流的sensor档" "⭐ 跑在 ${wsensor}（要的就是它 ✓）· 收工放回 ${wsn:-?}"
         fi
     fi
 else

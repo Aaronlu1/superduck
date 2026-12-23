@@ -170,7 +170,18 @@ apply:  ## ⭐ 把场景包应用到**正在跑的**板子：make apply S=servo-
 	@[ -n "$(S)" ] || { echo "用法：make apply S=<场景名> [DRY=1] [PRUNE=1]  （现有场景见 make scenarios）" >&2; exit 2; }
 	@JSON="$(JSON)" sh tools/apply-scenario.sh "$(S)" $(if $(DRY),--dry-run,) $(if $(PRUNE),--prune,)
 
-prebuilt:  ## 把刚编出来的二进制放进 cache/prebuilt/（组镜像会用）
+fresh:  ## （判据）产物比源码旧吗 —— 比 mtime；红了先 make build（⭐ prebuilt/image/scenario 都靠它兜底）
+# ⚠️ 它声明的是 `#!/bin/bash` ⇒ **必须用 bash 调**（同 check-image 那条：
+#    ⛔ 别"现在没用上 bash 独有的东西"就用 sh —— 那是个迟早在最需要它的那一刻才炸的洞 ✓）
+	@bash tools/check-prebuilt-fresh.sh "$(BOARD_PKGS)"
+
+prebuilt: fresh  ## 把刚编出来的二进制放进 cache/prebuilt/（组镜像会用）
+# ⚠️⚠️ **这条判据（`fresh`）是后补的，而且它堵的正是原来那句注释【承诺了却做不到】的事** ✗
+#    🧪 对面（SuperDuck）2026-12-20 真烧出一张装着 **12-17 旧 camcap** 的卡：他们**没跑 `make build`**
+#       ⇒ 下面那个 for 循环**忠实地**把 `target/` 里的旧件装进去了 ⇒ **旧 camcap 配新 camd ⇒ 摄像头 0 帧** ✗
+#       ⚠️ 而 `make check-image` **全绿**（它只问"卡里 == cache/prebuilt"，**问不到新旧** ✗）
+#    ⭐ 原来那句注释写的是"否则烧出来的是老功能，**而且不报错**" —— ⛔ 那个"不报错"恰恰是它防不住的那一格 ✓
+#       ⇒ 现在：**真的报错**（红了就不许往下走 ⇒ 别想烧一张旧卡 ✓）。成本 ≈ `make build` 增量 ~4 秒 ✓
 # ⚠️ 进展那两句**走 stderr**：`make scenario JSON=1` 时 stdout 要**只留 JSON** 那一个对象
 	@for p in $(BOARD_PKGS); do \
 	    if [ -f target/$(OUTDIR)/release/$$p ]; then \

@@ -111,6 +111,41 @@ pub(crate) fn handle(mut s: TcpStream) -> std::io::Result<()> {
             let body = render_work_rows();
             respond(&mut s, 200, "text/html; charset=utf-8", &body)
         }
+        // ⭐⭐ 只回**一张卡**（[D-060]）—— 每张卡有自己的节拍 ⇒ 各刷各的、别的卡不重传
+        //    ⚠️ 它是个**前缀路由**（键在路径尾）⇒ 放在那个 match 之前先摘出来 ✓
+        //    ⭐⭐ [D-060] 第 2 步：一张卡**最多两段** —— **不给 `part` = 【现在】那一段**（默认 ✓）·
+        //       `?part=chk` = 【判断 · 账】那一段（慢档 ✓）
+        //    ⛔ 认不出的 `part` **明说**（⛔ 别静默当"现在"回一段 —— 那是"看着刷了、其实刷错段" ✗）
+        p if p.starts_with("/api/card/") => {
+            let key = &p["/api/card/".len()..];
+            let (part, _) = query_pairs(&query, "part", "part");
+            let want = match part.as_str() {
+                "" | "now" => Some(Part::Now),
+                "chk" => Some(Part::Chk),
+                _ => None,
+            };
+            let (code, ctype, body) = match want {
+                Some(q) => match render_one_card(key, q) {
+                    Ok((_cad, html)) => (200, "text/html; charset=utf-8", html),
+                    // ⛔ 找不到就说找不到（⛔ 不静默回个空的 —— 那会变成"看着在刷、其实没有"）
+                    //    ⚠️ 而且两种"找不到"**分开说**：没这张卡 / 这张卡没那一段 ✓
+                    Err(CardMiss::NoCard) => {
+                        (404, "text/plain; charset=utf-8", format!("没有这张卡：{key}\n"))
+                    }
+                    Err(CardMiss::NoPart) => (
+                        404,
+                        "text/plain; charset=utf-8",
+                        format!("这张卡没有【判断 · 账】那一段（它的行全算现在）：{key}\n"),
+                    ),
+                },
+                None => (
+                    404,
+                    "text/plain; charset=utf-8",
+                    format!("没有这一段：part={part}（一张卡只有 now / chk 两段）\n"),
+                ),
+            };
+            respond(&mut s, code, ctype, &body)
+        }
         "/api/debug" => {
             let body = render_debug_cards(group);
             respond(&mut s, 200, "text/html; charset=utf-8", &body)

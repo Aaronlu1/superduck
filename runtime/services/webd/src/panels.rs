@@ -138,24 +138,55 @@ pub(crate) fn missing_panel(title: &str, group: Group, path: &str) -> Panel {
 ///
 /// ⚠️ 刻意**没有**做成"配置驱动的规则语言"：判据必须待在一个能单测的地方。
 pub(crate) const PROVIDERS: &[Source] = &[
-    Source::Builtin(panel_soc),
-    Source::Builtin(panel_accel),
-    Source::Builtin(panel_audio),
-    Source::Builtin(panel_camera),
-    Source::Builtin(panel_head_imu),
-    Source::Builtin(panel_tof),
-    Source::Builtin(panel_body_imu),
+    // ⭐⭐ 每条**顺手声明两件【面板层】的事**（[D-060]）—— ⛔ 它们**不进契约**：
+    //    契约管"模块有什么"（模块自己说）；而"这一页多久刷一次、它在 URL 里叫什么"
+    //    是**页面这一层**的事 ✓
+    //   · `key`：给 `/api/card/<key>` 用（⭐ 稳定 ASCII —— 别用中文标题当键 ✓）
+    //   · `cad`：**这张卡的节拍档** —— 判据：**谁消费它，决定它值多少钱** ✓
+    Source::Builtin { f: panel_soc,      key: "soc",      cad: Cadence::Slow, live: "" },
+    Source::Builtin { f: panel_accel,    key: "accel",    cad: Cadence::Slow, live: "" },
+    //  ⭐ 电平表：**真有人盯着看**（💡 就算页面不刷，audiod 自己也是 ~1 Hz 在采 ✓ 页面跟上就够）
+    Source::Builtin { f: panel_audio,    key: "audio",    cad: Cadence::Live, live: "" },
+    //  ⚠️⚠️ 摄像头**暂留 Slow**（= 原来那个 5 秒）—— 因为它的图现在是**内联的大 BMP**
+    //     （🧪 本仓记的数是"半分辨率灰度 ≈ 77 KB → base64 ≈ **103 KB**"⇒ 一次刷新 103 KB ✗）
+    //     ⇒ ⏭ 第 3 步把它换成 `/cam.mjpg`（**7 KB · multipart** ✓ 活区 ✓）之后，再提到 `Near` ✓
+    //     （照"⚖️ 先量后定"：那个 103 KB 是要给的账 ✓）
+    //  ⭐⭐ [D-060] 第 3 步（用户 2026-12-21 拍"乙"）：**把 /h264 那页嵌进这张卡** ⇒
+    //     面板里就是**真 30 fps**（MSE ✓ 裸 IP / 手机都行 ✓），⛔ 不用另开网页 ✓
+    //     ⚠️⚠️ 而它必须住在一个**永不重绘的壳**里（面板那块是会重绘的 ✗ ⇒ 每刷一次流就重开 ✗）
+    //     ⇒ 卡拆两段：【live】渲染一次 + 【vals】照档刷 ✓（见 render.rs 的 card_html）
+    //     ⭐ 顺带：那张内联大 BMP **从卡里去掉了**（103 KB/次 ✗）⇒ 这张卡的档才敢提到 ~2 s ✓
+    Source::Builtin { f: panel_camera,   key: "camera",   cad: Cadence::Near, live: "/h264" }, 
+
+    //  ⭐ 两个 IMU + 舵机位置：**看它动不动**就是这几块的用处 ✓
+    Source::Builtin { f: panel_head_imu, key: "head-imu", cad: Cadence::Live, live: "" },
+    Source::Builtin { f: panel_tof,      key: "tof",      cad: Cadence::Near, live: "" },
+    Source::Builtin { f: panel_body_imu, key: "body-imu", cad: Cadence::Live, live: "" },
     // ⭐ 舵机总线已经是"自描述"的了：判据在 `servoprobe panel`（Rust，有测试），
     //    robotd 把它的输出写进这个文件 —— **webd 这边一行硬件知识都没有**。
+    //    ⚠️ robotd 自己 200 ms 一拍（5 Hz ✓）⇒ 页面按 **Live** 拿得到新的 ✓
     Source::Contract {
         path: SERVO_PANEL_FILE,
         title: "舵机总线",
         group: Group::Bus,
+        key: "servo",
+        cad: Cadence::Live,
+        live: "",
     },
 ];
 
+/// ⭐⭐ **一张卡 = 面板 + 它在【面板层】的两件事**（[D-060]）—— 渲染那层要的正是这个
+pub(crate) struct Card {
+    pub key: &'static str,
+    pub cad: Cadence,
+    /// ⭐ 这张卡里要嵌的**活页面**（空 = 没有 ✓）—— 它渲染一次，**客户端从不替换它** ✓
+    pub live: &'static str,
+    pub panel: Panel,
+}
+
 pub(crate) enum Source {
-    Builtin(fn() -> Panel),
+    /// `live` = **这张卡里要嵌的活页面**（空 = 没有活区 ✓）—— ⚠️ 它**渲染一次就永不重绘** ✓
+    Builtin { f: fn() -> Panel, key: &'static str, cad: Cadence, live: &'static str },
     /// ⭐ **契约来源要自带"身份"（叫什么、属于哪一组）** —— 不能等文件来了才知道。
     ///    ⚠️ 这是测试抓出来的：早先读不到时拿**路径**当标题，
     ///    于是页面上的模块名会**随"守护起没起"变来变去**。
@@ -164,6 +195,9 @@ pub(crate) enum Source {
         path: &'static str,
         title: &'static str,
         group: Group,
+        key: &'static str,
+        cad: Cadence,
+        live: &'static str,
     },
 }
 
@@ -284,7 +318,12 @@ pub(crate) fn panel_audio() -> Panel {
             (c, None) => format!("{c} · {}", ago_text(s.ts_ms, now_ms())),
         },
     };
-    rows.push(Row::new("录音/回放", last));
+    // ⭐⭐ [D-060] 第 2 步：这一行是**账**（"上一次那件事成没成"）⇒ 它住【判断 · 账】那一段 ✓
+    //    ⭐ 判据：上面三条（电平/峰值/RMS）是**看着它动**的读数 ⇒ 留在【现在】；
+    //      而这一行是"那本账"（`Cadence::Slow` 那句原话里就有它 ✓）
+    //    ⚠️ 代价如实说：它带着 `ago_text`（"刚刚 / 3.2 秒前"）⇒ 慢档下最多**滞后 5 秒** ✓
+    //       —— 认了这一条（它是**账**不是读数；而 40 来个字节/秒省不出什么，要的是**分清楚**）
+    rows.push(Row::new("录音/回放", last).chk());
 
     if busy {
         state = State::Busy;
@@ -326,9 +365,13 @@ pub(crate) fn panel_head_imu() -> Panel {
         (None, Some((_, _, g))) => Some(g),
         (None, None) => None,
     };
+    // ⭐⭐ [D-060] 第 2 步：这一行是**判据**（"认出来的是哪颗"）—— 它**不会自己变** ✓
+    //    ⇒ 住【判断 · 账】那一段（慢档 5 s ✓）；⚠️ 代价：刚插上/刚认出来时，最多晚 5 秒才显示 ✓
     match who {
-        Some(w) => rows.push(Row::new("设备（自报）", w)),
-        None => rows.push(Row::new("设备（自报）", "没找到".to_string()).st(State::Critical)),
+        Some(w) => rows.push(Row::new("设备（自报）", w).chk()),
+        None => rows.push(
+            Row::new("设备（自报）", "没找到".to_string()).st(State::Critical).chk(),
+        ),
     }
 
     match &acc {

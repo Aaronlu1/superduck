@@ -17,7 +17,7 @@ use std::fs;
 //    （它要报"哪一步失败 + 多大的方差"，比 core 里那个通用版多几档）——
 //    ⭐ 常量 `CAM_FLAT_VAR` 仍然从 core 来（**阈值只有一处定义** ✓），死的只是那个函数名。
 use robot_core::judge::{accel_verdict, gyro_verdict, tof_cell_valid, CAM_FLAT_VAR};
-use robot_core::panel::{group_state, parse as contract_parse, Action, Body, Group, Panel, Row};
+use robot_core::panel::{group_state, parse as contract_parse, Action, Body, Cadence, Group, Panel, Row};
 use robot_core::{ImuReading, State};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
@@ -81,6 +81,151 @@ pub(crate) use render::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ⭐⭐ [D-060] 第 3 步（乙）：**活区（iframe）住在 live 段里，⛔ 不在 vals 段里** ——
+    ///   ⚠️ vals 段是**会被替换**的 ⇒ 活元素要是掉进 vals，就"**每刷一次流重开一次**" ✗
+    ///   （那正是 `/live` 当初不得不做成单独一页的原因 ✓）
+    #[test]
+    fn 活区必须住在live段里() {
+        let cards = build_cards();
+        for c in &cards {
+            let full = card_html(c);
+            // ① 声明了 live 的卡：整卡里要有 iframe，而且它**在 live 段里**
+            if !c.live.is_empty() {
+                assert!(full.contains("data-live=\"1\""), "{} 声明了活区却没有 live 段 ✗", c.key);
+                assert!(full.contains("<iframe"), "{} 的活区里没有 iframe ✗", c.key);
+                assert!(full.contains(c.live), "{} 的 iframe 没指向 {} ✗", c.key, c.live);
+                let li = full.find("data-live=").unwrap();
+                let vi = full.find("data-vals=").unwrap();
+                let fi = full.find("<iframe").unwrap();
+                assert!(fi > li && fi < vi, "{} 的 iframe 跑到 vals 段里了（会被重开 ✗）", c.key);
+            } else {
+                assert!(!full.contains("<iframe"), "{} 没声明活区却带了 iframe ✗", c.key);
+            }
+            // ② ⭐ 端点回的**每一段**（现在 / 判断 · 账）里**永远不许有 iframe**
+            //    （两段都**会被替换** ⇒ 流会被重开 ✗）
+            for part in [Part::Now, Part::Chk] {
+                if let Ok((_, seg)) = render_one_card(c.key, part) {
+                    assert!(!seg.contains("<iframe"), "{} 的 {:?} 段里有 iframe ✗（换一次就重开一次）", c.key, part);
+                    assert!(!seg.contains("data-live="), "{} 的 {:?} 段里混进了 live 段 ✗", c.key, part);
+                    assert!(!seg.contains("<section"), "{} 的 {:?} 段里混进了整卡 ✗", c.key, part);
+                }
+            }
+            let vals = card_vals(c);
+            assert!(!vals.contains("<iframe"), "{} 的 vals 段里有 iframe ✗（换一次就重开一次）", c.key);
+            assert!(!vals.contains("data-live="), "{} 的 vals 段里混进了 live 段 ✗", c.key);
+        }
+    }
+
+    /// ⭐⭐ [D-060] **每张卡多大 · 快刷那几档必须小** —— ⛔ 快刷不能是"把大图刷快" ✗
+    ///   ⚠️ 如实说：宿主上那些 /run 文件不在 ⇒ 量到的是**卡壳**（行 / 按钮 / 说明 ✓），
+    ///      **带图那张量不到**（🧪 本仓记的数：半分辨率灰度 ≈ 77 KB → base64 ≈ 103 KB ✓）
+    ///      ⇒ 判据写成：**声明成快刷档（≤2 s）的卡，卡壳必须小** ✓
+    ///      （等第 3 步把摄像头那图换成 /cam.mjpg（7 KB ✓）再提到 ~2 s ⇒ 那时这条自动盯上它 ✓）
+    #[test]
+    fn 每张卡多大_快刷那几档必须小() {
+        let cards = build_cards();
+        for c in &cards {
+            // ⭐⭐ [D-060] 第 2 步之后，一张卡**最多两段** ⇒ **两段都量**（⛔ 别只量"现在"那一段 ——
+            //    那样判断那一段再胖也看不出来 ✗）
+            let now = render_one_card(c.key, Part::Now).map(|(_, h)| h).unwrap_or_default();
+            let chk = render_one_card(c.key, Part::Chk).map(|(_, h)| h).unwrap_or_default();
+            eprintln!(
+                "  {:<10} {:<12} 现在 {:>5} 字节 · 判断 {:>4} 字节{}",
+                c.key,
+                c.cad.label(),
+                now.len(),
+                chk.len(),
+                if card_splits(c) { "" } else { "（不拆）" }
+            );
+            if c.cad.secs() == 1 || c.cad.secs() == 2 {
+                assert!(now.len() < 20_000,
+                        "{} 是快刷档（{}）而【现在】那一段 {} 字节 —— 太大了",
+                        c.key, c.cad.label(), now.len());
+                assert!(chk.len() < 20_000,
+                        "{} 的【判断 · 账】那一段 {} 字节 —— 太大了（它每 5 秒也要传一次）",
+                        c.key, chk.len());
+            }
+        }
+        // ⭐ 键必须**唯一且非空、而且 ASCII**（它进 URL ⇒ 中文键会认不出来 ✓）
+        let mut keys: Vec<&str> = cards.iter().map(|c| c.key).collect();
+        let before = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(before, keys.len(), "有重复的面板键 ✗");
+        for c in &cards {
+            assert!(!c.key.is_empty(), "面板键不能空 ✗");
+            assert!(c.key.is_ascii(), "面板键要 ASCII：{}", c.key);
+        }
+    }
+
+    /// ⭐⭐ [D-060] 第 2 步：**每一行恰好住在某一段里一次** —— 这条钉的是"拆两段"最容易出的
+    ///   那个形状：**掉行 / 一行出现两次**（⛔ 它们**不报错**，只是看着少一行 —— 本仓最恨的那种 ✓）
+    ///   ⚠️ 拿 `<span class="k">标签</span>` 当记号数：⛔ 别用裸标签 ——
+    ///      "三轴"是"三轴角速度"的前缀，数出来会是 2 ✗（这个坑值得写在这儿）
+    #[test]
+    fn 每一行只落一段_且只落一次() {
+        for c in &build_cards() {
+            let now = card_now(c);
+            let chk = render_one_card(c.key, Part::Chk).map(|(_, h)| h).unwrap_or_default();
+            for r in &c.panel.rows {
+                let mark = format!("<span class=\"k\">{}</span>", html_escape(&r.label));
+                let n = now.matches(&mark).count() + chk.matches(&mark).count();
+                assert_eq!(n, 1, "{} 的「{}」在整卡里出现 {} 次（该恰好 1 次）", c.key, r.label, n);
+                // ⭐ 而且**该在哪一段**也说清（不然"只出现一次"可能只是碰巧对 ✓）
+                assert_eq!(
+                    now.contains(&mark),
+                    !(card_splits(c) && r.chk),
+                    "{} 的「{}」住错段了（chk={} 拆={}）",
+                    c.key, r.label, r.chk, card_splits(c)
+                );
+            }
+        }
+    }
+
+    /// ⭐⭐ [D-060] 第 2 步：**【判断 · 账】那一段只在"真拆"的卡上出现** ——
+    ///   ⛔ 没拆的卡连这一段都不许有（一个**空段** = 白发请求 + 一个空标题 ✗）
+    ///   ⭐ 顺带把 [D-063]（甲）钉在**端点那一层**：契约来源的卡问 `?part=chk` ⇒ **明说没有** ✓
+    ///      （"没有这一段" ≠ "没这张卡" —— 两种给不了**分开报** ✓）
+    #[test]
+    fn 判断那段只在拆的卡上出现() {
+        for c in &build_cards() {
+            let full = card_html(c);
+            if card_splits(c) {
+                assert!(full.contains("data-region=\"chk\""), "{} 该有【判断 · 账】那一段 ✗", c.key);
+                assert!(render_one_card(c.key, Part::Chk).is_ok(), "{} 的 chk 段端点该给得出来 ✓", c.key);
+            } else {
+                assert!(!full.contains("data-region=\"chk\""), "{} 不该有 chk 段（空了 / 没收益）✗", c.key);
+                assert!(render_one_card(c.key, Part::Chk).is_err(), "{} 没有 chk 段 ⇒ 端点该说没有 ✗", c.key);
+            }
+        }
+        // ⭐ **至少有一张真的拆了** —— 不然这一整套是摆设（"判据永远绿"那条教训 ✓）
+        assert!(build_cards().iter().any(|c| card_splits(c)), "一张拆的卡都没有 ⇒ 这套机制没在用 ✗");
+        // ⛔ 没这张卡 ⇒ 一定说"没有这张卡"（和"没有这一段"分成两种 ✓）
+        assert_eq!(render_one_card("这个键不存在", Part::Now).unwrap_err(), CardMiss::NoCard);
+    }
+
+    /// ⭐⭐ [D-060] 第 2 步：**两个节拍都摆在 DOM 上**（`data-cad` / `data-chk`）——
+    ///   ⛔ 不在 JS 里再抄一份档位表 ✓；而且**慢的那个必须真的慢**（否则拆了个寂寞 ✓）
+    #[test]
+    fn 两个节拍摆在dom上_慢的那个真的慢() {
+        for c in &build_cards() {
+            let full = card_html(c);
+            assert!(full.contains(&format!("data-cad=\"{}\"", c.cad.secs())),
+                    "{} 的 data-cad 不在 section 上 ✗", c.key);
+            if card_splits(c) {
+                assert!(full.contains(&format!("data-chk=\"{}\"", c.cad.chk_secs())),
+                        "{} 拆了却没有 data-chk ✗", c.key);
+                assert!(c.cad.chk_secs() > c.cad.secs(),
+                        "{} 的判断段**不比现在慢** ⇒ 拆了个寂寞 ✗", c.key);
+            } else {
+                assert!(!full.contains("data-chk"),
+                        "{} 没拆，⛔ 不该写 data-chk（JS 那边会以为有这一段 ✗）", c.key);
+            }
+        }
+        // ⭐ 那个数**和 core 那一档对得上**（一个数只有一处定义 ✓）
+        assert_eq!(Cadence::Slow.chk_secs(), 5, "用户 2026-12-22 拍的慢档 = 5 秒");
+    }
 
     #[test]
     fn base64_解得出凭据() {

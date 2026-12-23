@@ -99,12 +99,18 @@ h1{font-size:15px;margin:0;font-weight:650;letter-spacing:.2px}
    于是短卡（SoC）下面空一大块、长卡（ToF）把整行撑高 —— 白扔屏幕。 */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:8px;
  align-items:start}
+.card .live iframe{width:100%;aspect-ratio:16/9;border:1px solid var(--border);border-radius:8px;background:#000;display:block}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
 .chead{display:flex;align-items:center;gap:6px;margin-bottom:8px}
 .chead b{font-size:12px}
 .chip{font-size:10px;color:var(--ink2);border:1px solid var(--border);border-radius:5px;padding:1px 5px}
 .cstate{font-size:10px;margin-left:auto}
 .rows{display:grid;gap:3px}
+/* ⭐⭐ 卡内两段（[D-060] 第 2 步）：【现在】跟着卡的快档刷 · 【判断 · 账】走慢档 ✓
+   ⚠️ 那一道横线是**有意的** —— 让"这两类东西本来就不是一回事"一眼看得见，
+   而不是让人自己猜"为什么有的行 1 秒动、有的要 5 秒才动" ✓ */
+.chk{margin-top:8px;padding-top:7px;border-top:1px solid var(--border)}
+.chkcap{font-size:10px;color:var(--ink2);margin:0 0 4px}
 .row{display:flex;gap:6px;font-size:11.5px;align-items:baseline}
 .k{color:var(--ink2);min-width:84px;flex:none}
 .v{font-variant-numeric:tabular-nums;display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}
@@ -198,22 +204,63 @@ pub(crate) const JS: &str = r#"
   var el = document.getElementById('live');
   var api = el.dataset.api;            // 当前模式对应的片段接口
   var timer = null;
+  var last = {};                       // 每【段】上次刷的时刻（键 = "<卡>|<段>"）
 
+  // ⭐⭐ [D-060] 那一档选择器：`auto`（默认 = **各段按自己的档** ✓）·
+  //    给个秒数（**两段都按它** —— "覆盖"的意思就是"别管自动分档了" ✓）· `0`（停）
+  //    ⚠️ ⛔ 只认这五个值：localStorage 里留了个别的（比如 `7`）一律**当 auto** ✓
+  //       （🔁 2026-12-22 顺手修了一处**下拉会撒谎**的真 bug：它以前拿"默认秒数"去填
+  //         ⇒ 明明开着 `auto`、下拉却显示"全部 5 秒" ✗ —— 见下面 `sel.value = mode()`）
+  var RATES = ['auto', '1', '5', '30', '0'];
+  function mode() {
+    var m = localStorage.getItem('webd.rate');
+    return (m && RATES.indexOf(m) >= 0) ? m : 'auto';
+  }
+  // ⭐ **这一段该多久刷一次**：`auto` ⇒ 读 **DOM 上那一个数**（⛔ 不在 JS 里再抄一份档位表 ✓）
+  function segSecs(secs, m) {
+    if (m === '0') return 0;
+    return (m === 'auto') ? +(secs || 0) : +m;
+  }
   // ⭐ 默认值由服务端注入（WEB_DEFAULT_RATE）—— 一个数只有一处定义，
   //    不会出现"服务端以为是 5 秒、JS 里写死 3 秒"这种对不上。
+  // ⚠️ 那个 `WEB_DEFAULT_RATE`（服务端注入）现在只当"不是卡片那一档"（总览/日志）的默认节拍 ✓
   function rate() {
     var d = window.WEB_DEFAULT_RATE || 5;
-    return +(localStorage.getItem('webd.rate') || d);
+    var m = mode();
+    return (m === 'auto') ? d : +m;
   }
 
   function tick() {
-    // ⚠️ **每次都从 dataset 现读** —— 切了子菜单之后 api 会变，
-    //    在初始化时读一次（闭包捕获）就会一直刷老那一组。
-    var api = el.dataset.api;
+    var nodes = el.querySelectorAll('.card[data-key]'), i;
+    if (nodes.length) {
+      var m = mode();
+      for (i = 0; i < nodes.length; i++) {
+        var node = nodes[i], k = node.dataset.key;
+        // ⭐【现在】那一段：档从卡上读（`data-cad` ✓）
+        if (due(k + '|now', segSecs(node.dataset.cad, m))) seg(node, 'now', k);
+        // ⭐⭐【判断 · 账】那一段（[D-060] 第 2 步）：**只在真有这一段时**才起第二个计时器 ✓
+        //    ⛔ 没有这一段就不请求（空段白发一次 ✗）· 秒数同样从 DOM 上读（`data-chk` ✓）
+        if (node.querySelector('[data-region="chk"]')
+            && due(k + '|chk', segSecs(node.dataset.chk, m))) seg(node, 'chk', k);
+      }
+      return;
+    }
+    // ⚠️ 不是卡片那一档（总览 / 日志）⇒ 整块刷（老规矩 ✓）
+    //    ⭐⭐ [D-063] **得有一道闸** —— 这一档用**服务端注入的那个默认节拍**（`rate()` ✓）。
+    //    🧪 上一版（[D-060] 第 1 步重写这段时）**把这闸丢了** ✗ ⇒ 于是 `tick`（**每 250 ms 一醒**）
+    //       每次都拉整块（`/api/log` = 每秒 4 次 `journalctl` ✗），而且**下拉连"停"都对它无效**
+    //       （⚠️ 那时 `rate()` 只剩"填下拉"那一处用法 ⇒ 而它填的还是默认值 ⇒ 下拉还撒谎 ✗）
+    //    ⚠️ 这条**只在代码上判的**（HEAD 的 `tick` 里那一段**确实没有**任何节拍判断 ✓）——
+    //       ⛔ **没在浏览器里量到**：`/` 和 `/log` 这两页会把无头 Chrome 的**虚拟时间冻住**
+    //       （🧪 摘掉这道闸再跑**一样冻** ⇒ 是**工装的边界**，不是这道闸弄的 ✓ 见 tools/verify-two-regions.sh）
+    //    ⚠️ 那时候 `rate()` 还成了**死代码**（只剩"填下拉"那一处 ⇒ 而它填的又是默认值 ⇒ 下拉撒谎 ✗）
+    var api = el.dataset.api;            // ⚠️ **每次现读** —— 切了子菜单之后 api 会变 ✓
+    if (!api) return;
+    if (!due('|block', rate())) return;   // ⭐ 到点了才拉（"停" ⇒ rate() 是 0 ⇒ due 回 false ✓）
     fetch(api, { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.text() : null; })
       .then(function (t) { if (t !== null) swap(t); })
-      .catch(function () { /* 板子忙/断线：这一拍不更新，下一拍再来 */ });
+      .catch(function () {});
   }
 
   // ⭐⭐ **换内容之前先把"有状态的 DOM"记下来，换完再放回去**（2026-12-05 加）
@@ -221,17 +268,17 @@ pub(crate) const JS: &str = r#"
   //       🧪 用户报的"调试界面仍然会有一闪而过的日志"、"日志滚着滚着回顶"都是它。
   //    ⭐ 按下标对（前后结构一样）—— 这正是 D-030 那条"`#live` 里装什么、api 就回什么"
   //       保证的；形状一旦对不上，这里就只是"尽力而为"，不会报错。
-  function snap() {
-    var s = [], n = el.querySelectorAll('*'), i;
+  function snap(host) {
+    var s = [], n = (host || el).querySelectorAll('*'), i;
     for (i = 0; i < n.length; i++) {
       s.push([n[i].scrollTop || 0, n[i].scrollLeft || 0, n[i].open ? 1 : 0,
               n[i].tagName === 'DETAILS' ? 1 : 0]);
     }
     return s;
   }
-  function fix(s) {
+  function fix(s, host) {
     if (!s) return;
-    var n = el.querySelectorAll('*'), i;
+    var n = (host || el).querySelectorAll('*'), i;
     for (i = 0; i < n.length && i < s.length; i++) {
       if (s[i][0]) n[i].scrollTop = s[i][0];
       if (s[i][1]) n[i].scrollLeft = s[i][1];
@@ -239,25 +286,76 @@ pub(crate) const JS: &str = r#"
     }
   }
   function swap(t) {
-    var s = snap();
+    var s = snap(el);
     el.innerHTML = t;
-    fix(s);
+    fix(s, el);
   }
 
+  // ⭐⭐ [D-060] **每张卡各自一个节拍**（第 2 步之后：每张卡**最多两段**）：
+  //    只换【到点的那一段】—— 别的卡、以及同一张卡的另一段，一个字节都不用重传 ✓
+  //    · 秒数从 DOM 上读（`data-cad` / `data-chk` ✓；0 = 不刷）—— ⛔ 不在 JS 里再抄一份档位表 ✗
+  //    · 这一档**不是卡片**（总览/日志那种整块）⇒ 走老规矩：整块刷 ✓
+  //  ⚠️ "到点了没"按 **<卡>|<段>** 各记一份 ⇒ 两个计时器不会互相顶掉 ✓
+  function due(slot, secs) {
+    var now = Date.now();
+    if (secs <= 0) return false;
+    if (last[slot] && now - last[slot] < secs * 1000) return false;
+    last[slot] = now;
+    return true;
+  }
+  function seg(node, part, key) {
+    var box = node.querySelector('[data-region="' + part + '"]');
+    if (!box) return;                    // ⛔ 没有这一段就不请求（空段白发一次 ✗）
+    var q = (part === 'chk') ? 'part=chk' : '';
+    // ⚠️ 把**页面带来的查询串**接着传下去（`?token=…`）—— 子资源请求**不带页面凭据** ✓
+    //    🔁 这里原来写的是 `loc.search` —— `loc` **从来没定义过** ⇒ 每次刷一张卡都抛
+    //       ReferenceError ⇒ **卡根本刷不动**（✗ 而且它不报在页面上，只在控制台里 ✓）
+    //       2026-12-22 改成 `location.search`，并且顺手把 `part=chk` 和它**合起来拼** ✓
+    var p = location.search.replace(/^\?/, '');
+    var url = '/api/card/' + encodeURIComponent(key)
+            + ((q || p) ? '?' + ((q && p) ? q + '&' + p : q + p) : '');
+    fetch(url, { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : null; })
+      .then(function (t) {
+        if (t === null) return;
+        // ⭐⭐ 只换【这一段】 —— ⛔ **永不碰【live】**（那里面嵌着流 / 以后放波形 ✓
+        //    换一次就等于把流重开一次 ✗）；卡本身（section）也不换 ⇒ 引用一直有效 ✓
+        var s = snap(box);
+        box.innerHTML = t;
+        fix(s, box);
+      })
+      .catch(function () { /* 断线：这一拍不更新，下一拍再来 ✓ */ });
+  }
   function schedule() {
     if (timer) clearInterval(timer);
-    timer = setInterval(tick, rate() * 1000);
+    last = {};
+    // ⚠️ 250 ms 一醒：只做"谁到点了"的判断（不请求 ✓）⇒ 便宜的哨兵
+    timer = setInterval(tick, 250);
   }
 
   window.setRate = function (v) {
+    if (RATES.indexOf(v) < 0) return;    // ⛔ 只收认得的档（别让一个野值进 localStorage）
     localStorage.setItem('webd.rate', v);
     schedule();
   };
 
   // ⭐ 动作按钮：fetch 触发 + 立刻刷一次，**不跳页**（跳页 = 回到初始态）
   window.act = function (a) {
+    // ⭐ 动作类按钮按下去 ⇒ **立刻刷它所在的那张卡**（⛔ 不等节拍：抓一帧/起租约都得当场看见 ✓）
+    //    ⭐⭐ 而且**两段都刷**：一个动作会同时改【现在】和【判断 · 账】——
+    //       只刷一段的话，另一段要等到它自己的节拍（最多 5 秒）才跟上 ✓（"按了没反应"的形状）
+    var card = a.closest ? a.closest('.card[data-key]') : null;
     fetch(a.getAttribute('href'), { cache: 'no-store' })
-      .then(function () { setTimeout(tick, 400); });
+      .then(function () {
+        setTimeout(function () {
+          if (card) {
+            var k = card.dataset.key;
+            delete last[k + '|now'];     // 把这一段的表拨回零 ⇒ 下一拍就刷（两段都拨 ✓）
+            delete last[k + '|chk'];
+            tick();
+          } else { setTimeout(tick, 400); }
+        }, 400);
+      });
     return false;
   };
 
@@ -280,8 +378,10 @@ pub(crate) const JS: &str = r#"
   //    ⚠️ 必须**显式判**：不判的话每 N 秒白打一个 404（`fetch(undefined)`），
   //       而且一旦哪天"空 api"变成了别的行为，就会**把工具页自己的内容冲掉**。
   if (el.dataset.api) {
+    // ⭐ 下拉**显示当前真的那一档** —— ⚠️ 原来填的是"默认秒数"⇒ 开着 `auto`
+    //    却显示"全部 5 秒"（**控件撒谎** ✗）。`mode()` 认不出来就回 `auto` ✓
     var sel = document.getElementById('rate');
-    if (sel) sel.value = String(rate());
+    if (sel) sel.value = mode();
     schedule();
     // 先等页面画完再开始轮询，避免一上来就抢带宽
     window.addEventListener('load', function () { setTimeout(tick, 200); });
@@ -345,10 +445,15 @@ pub(crate) fn page_shell(mode: Mode, inner: &str, extra: &str) -> String {
     let rate_ctl = if api.is_empty() {
         String::new()
     } else {
+        // ⭐⭐ [D-060] 选择器 = **覆盖**（⛔ 不是默认）：
+        //    · `auto`（**默认**）⇒ 每张卡按**它自己声明的档**（实时 ~1 s · ~2 s · 状态 ~5 s ✓）
+        //    · 给个秒数 ⇒ **全部**按那个数刷（"我就想全快/全慢" ✓）
+        //    · `0` ⇒ **停**（⭐ 有用的：看日志/读页面时不想它动 ✓）
         "<label class=\"rate\">刷新 <select id=\"rate\" onchange=\"setRate(this.value)\">\
-           <option value=\"1\">1 秒</option><option value=\"2\">2 秒</option>\
-           <option value=\"5\">5 秒</option><option value=\"10\">10 秒</option>\
-           <option value=\"30\">30 秒</option></select></label>"
+           <option value=\"auto\">按各卡自己的节拍</option>\
+           <option value=\"1\">全部 1 秒</option><option value=\"5\">全部 5 秒</option>\
+           <option value=\"30\">全部 30 秒</option><option value=\"0\">停</option>\
+         </select></label>"
             .to_string()
     };
     // ⭐ **左边的菜单**（常驻、在 `#live` 外面 —— 自动刷新永远不碰它）
@@ -510,90 +615,207 @@ pub(crate) fn render_debug(g: Group) -> String {
 
 /// 调试模式那一组卡片的**片段**（不含日志）。
 pub(crate) fn render_debug_cards(g: Group) -> String {
-    let panels = build_panels();
+    let all = build_cards();
+    let panels = build_panels();                 // ⚠️ 只给 subtabs 用（它要的是面板 ✓）
     let tabs = render_subtabs(&panels, g);
     let mut cards = String::new();
-    for p in panels.iter().filter(|p| p.group == g) {
-        let mut rows = String::new();
-        for r in &p.rows {
-            let dot = match r.state {
-                Some(s) => format!(
-                    "<span class=\"dot {} {}\">{}</span>",
-                    s.cls(),
-                    s.cls(),
-                    s.icon()
-                ),
-                None => String::new(),
-            };
-            let hint = match &r.hint {
-                Some(x) => format!("<span class=\"hint\">{}</span>", html_escape(x)),
-                None => String::new(),
-            };
-            rows.push_str(&format!(
-                "<div class=\"row\"><span class=\"k\">{}</span><span class=\"v\">{}{}{}</span></div>",
-                html_escape(&r.label),
-                dot,
-                html_escape(&r.value),
-                hint
-            ));
-        }
-        let acts: String = p
-            .actions
-            .iter()
-            .map(|a| {
-                if !a.on {
-                    format!("<span class=\"btn off\">{}</span>", a.label)
-                } else if a.nav {
-                    // ⭐ 导航/下载类：**什么都不加**。加了 onclick 就下不来了。
-                    format!("<a class=\"btn\" href=\"{}\">{}</a>", a.href, a.label)
-                } else {
-                    // ⭐ 动作类：走 fetch、不跳页（跳页会把模式/滚动位置全丢掉）。
-                    //    href 留着当无 JS 的退路。
-                    format!(
-                        "<a class=\"btn\" href=\"{}\" onclick=\"return act(this)\">{}</a>",
-                        a.href, a.label
-                    )
-                }
-            })
-            .collect();
-        let acts = if acts.is_empty() {
-            String::new()
-        } else {
-            format!("<div class=\"acts\">{acts}</div>")
-        };
-        // ⭐ `core` 只描述"**有什么**"（一张图 / 一个矩阵 / 一个电平条），
-        //    **怎么画是这一层的事** —— 所以下面三个渲染函数都在这儿。
-        let body = match &p.body {
-            Some(Body::Image { path, w, h }) => nv12_to_data_uri(path, *w, *h).unwrap_or_default(),
-            Some(Body::Grid8x8 { cells }) => render_tof_grid(cells),
-            Some(Body::Meter { dbfs }) => render_meter(*dbfs),
-            None => String::new(),
-        };
-        let note = match &p.note {
-            Some(n) => format!("<p class=\"cnote\">{}</p>", html_escape(n)),
-            None => String::new(),
-        };
-        let (s_title, s_word) = state_word(p.state);
-        cards.push_str(&format!(
-            "<section class=\"card\">\
-               <div class=\"chead\">\
-                 <span class=\"dot {cls}\">{ic}</span><b>{title}</b>\
-                 <span class=\"chip\">{bus}</span>\
-                 <span class=\"cstate {cls}\"{s_title}>{s_word}</span>\
-               </div>\
-               <div class=\"rows\">{rows}</div>{body}{acts}{note}\
-             </section>\n",
-            cls = p.state.cls(),
-            ic = p.state.icon(),
-            title = html_escape(&p.title),
-            bus = p.bus,
-        ));
+    // ⭐⭐ 逐**【卡】**渲染（[D-060]）—— 卡 = 面板 + 两个面板层的事实（key / cad ✓）
+    for c in all.iter().filter(|c| c.panel.group == g) {
+        cards.push_str(&card_html(c));
     }
     // ⚠️ 这里**只返回卡片**，不套 page_shell —— 它是给局部刷新用的片段。
     //    （踩过：改名时把原来的 page_shell 调用留在里面了，于是
     //      `/api/debug` 每次返回**整页**，而 JS 把整页塞进 #live ——
     //      页面上就出现了两个页头。**"片段"和"整页"必须泾渭分明。**）
     format!("{tabs}\n<div class=\"grid\">\n{cards}</div>")
+}
+
+/// ⭐⭐ **一张卡的 HTML**（[D-060] 抽出来的）—— 整组那支和"只渲染一张"那支**都走它**：
+///   ⛔ 抄成两份的话，改一处漏一处（那正是本仓反复撞的形状 ✓）
+pub(crate) fn card_html(c: &Card) -> String {
+    // ⭐⭐ 卡分两段（[D-060] 第 3 步）：
+    //    · 【live】⭐ **活的东西住这儿**（嵌一页 / 以后放波形）—— 渲染一次，**客户端从不替换** ✓
+    //      ⚠️⚠️ 这是硬要求：面板那块是会重绘的 ⇒ 活元素若跟着重绘，**每刷一次就重开一次** ✗
+    //         （`/live` 当初做成单独一页就是这个原因 ✓）
+    //    · 【vals】数值 / 判据 / 按钮 / 说明 —— ⭐ **照这张卡自己的档刷** ✓（端点只回这一段 ✓）
+    //      ⭐⭐ 而它**自己又分两段**（[D-060] 第 2 步）：【现在】· 【判断 · 账】✓
+    let live = if c.live.is_empty() {
+        String::new()
+    } else {
+        // ⚠️ 嵌进来那一页要**带 token**（同页面那两条鉴权路 ✓ —— 子资源请求不带页面凭据 ✗）
+        format!(
+            "<div class=\"live\" data-live=\"1\"><iframe src=\"{}?token={}\" \
+             title=\"{}（活）\" loading=\"eager\"></iframe></div>",
+            c.live,
+            crate::cam_token(),
+            html_escape(&c.panel.title)
+        )
+    };
+    // ⭐⭐ 两个节拍都**摆在 DOM 上**（一张卡最多两段 ⇒ 最多两个数 ✓）——
+    //    ⛔ 不在 JS 里再抄一份档位表 ✓；⛔ 没拆的卡就**不写** `data-chk`
+    //    （写个空的会让 JS 那边"以为有这一段" ✗）
+    let chk_attr = if card_splits(c) {
+        format!(" data-chk=\"{}\"", c.cad.chk_secs())
+    } else {
+        String::new()
+    };
+    let section_head = format!(
+        "<section class=\"card\" data-key=\"{key}\" data-cad=\"{cad}\"{chk_attr}>",
+        key = c.key,
+        cad = c.cad.secs()
+    );
+    format!("{section_head}{live}<div class=\"vals\" data-vals=\"1\">{}</div></section>\n", card_vals(c))
+}
+
+/// ⭐⭐ 这张卡要**拆成两段**吗（[D-060] 第 2 步）—— **一个判据，渲染与端点共用** ✓
+///   ① 卡的**快档真的比慢档快**（`Cadence::splits` ✓）——
+///      否则拆开只是**多一次请求、零收益**（🧪 `soc`/`accel` 是 `Slow` 5 s ⇒ 拆了个 5 s 出来）
+///   ② 而且**真有一行**是"判断 / 账"（否则拆出来是个**空段** ⇒ 白发请求 + 一个空标题 ✗）
+///   ⚠️ 两条都过才算 ⇒ 这一处判据决定了"DOM 上有没有第二个区、有没有第二个计时器" ✓
+pub(crate) fn card_splits(c: &Card) -> bool {
+    c.cad.splits() && c.panel.rows.iter().any(|r| r.chk)
+}
+
+/// ⭐ 这一段该装**哪些行**（[D-060] 第 2 步）——
+///   · **拆了** ⇒ 按 `chk` 分：【现在】= 没标的 · 【判断 · 账】= 标了的 ✓
+///   · **没拆** ⇒ **全都在【现在】那一段**（⛔ 一行都不许掉 —— 掉了就是"看着少一行" ✗）
+/// ⚠️ 两条合起来 ⇒ **每一行恰好住在某一段里一次**（`每一行只落一段_且只落一次` 那条钉着 ✓）
+fn part_rows(c: &Card, want_chk: bool) -> Vec<&Row> {
+    let split = card_splits(c);
+    c.panel
+        .rows
+        .iter()
+        .filter(|r| if want_chk { split && r.chk } else { !split || !r.chk })
+        .collect()
+}
+
+/// 行那一块（⭐ **只此一处** —— 两段共用它，⛔ 抄两份 = 改一处漏一处 ✓）
+fn rows_html(c: &Card, want_chk: bool) -> String {
+    let mut rows = String::new();
+    for r in part_rows(c, want_chk) {
+        let dot = match r.state {
+            Some(s) => format!("<span class=\"dot {} {}\">{}</span>", s.cls(), s.cls(), s.icon()),
+            None => String::new(),
+        };
+        let hint = match &r.hint {
+            Some(x) => format!("<span class=\"hint\">{}</span>", html_escape(x)),
+            None => String::new(),
+        };
+        rows.push_str(&format!(
+            "<div class=\"row\"><span class=\"k\">{}</span><span class=\"v\">{}{}{}</span></div>",
+            html_escape(&r.label), dot, html_escape(&r.value), hint
+        ));
+    }
+    rows
+}
+
+/// ⭐⭐ 【vals】那一整块的 HTML（[D-060] 第 2 步之后 = **最多两个区**）——
+///   ⛔ 别把 live 区放进来（那一换就把流重开了 ✗）
+///   ⭐ **没拆的卡只有【现在】那一个区** ⇒ DOM 上只有一个区、JS 只起一个计时器 ✓
+pub(crate) fn card_vals(c: &Card) -> String {
+    let now = format!("<div data-region=\"now\">{}</div>", card_now(c));
+    if !card_splits(c) {
+        return now;
+    }
+    format!("{now}<div class=\"chk\" data-region=\"chk\">{}</div>", card_chk(c))
+}
+
+/// ⭐ 【现在】那一段的**内容**（卡头 + 读数 + 那一帧的图/矩阵/电平条 + 按钮 + 说明 ✓）
+///   —— `/api/card/<key>`（不给 `part`）回的就是它 ✓
+///   ⭐ 卡头也在这儿：状态点/芯片是**会变的**（good→warning ✓）⇒ 它必须跟着【现在】这一档刷 ✓
+///   ⚠️ 按钮也在这儿（**不是**放判断那一段）：`on/off` 会变（录完之后「下载」才亮 ✓）
+///      ⇒ 慢一档就会出现"按了没反应"的形状 ✗
+pub(crate) fn card_now(c: &Card) -> String {
+    let p = &c.panel;
+    let acts: String = p
+        .actions
+        .iter()
+        .map(|a| {
+            if !a.on {
+                format!("<span class=\"btn off\">{}</span>", a.label)
+            } else if a.nav {
+                // ⭐ 导航/下载类：**什么都不加**。加了 onclick 就下不来了。
+                format!("<a class=\"btn\" href=\"{}\">{}</a>", a.href, a.label)
+            } else {
+                // ⭐ 动作类：走 fetch、不跳页（跳页会把模式/滚动位置全丢掉）。href 留着当无 JS 的退路。
+                format!("<a class=\"btn\" href=\"{}\" onclick=\"return act(this)\">{}</a>", a.href, a.label)
+            }
+        })
+        .collect();
+    let acts = if acts.is_empty() { String::new() } else { format!("<div class=\"acts\">{acts}</div>") };
+    // ⭐ core 只描述"**有什么**"（一张图 / 一个矩阵 / 一个电平条），怎么画是这一层的事 ✓
+    let body = match &p.body {
+        Some(Body::Image { path, w, h }) => nv12_to_data_uri(path, *w, *h).unwrap_or_default(),
+        Some(Body::Grid8x8 { cells }) => render_tof_grid(cells),
+        Some(Body::Meter { dbfs }) => render_meter(*dbfs),
+        None => String::new(),
+    };
+    let note = match &p.note {
+        Some(n) => format!("<p class=\"cnote\">{}</p>", html_escape(n)),
+        None => String::new(),
+    };
+    let (s_title, s_word) = state_word(p.state);
+    // ⭐ 两个数据属性（`data-key` / `data-cad` / `data-chk`）挂在 **section** 上（见 `card_html` ✓）——
+    //    它们不在这一段里：这一段是**会被替换的内容** ✓
+    format!(
+        "<div class=\"chead\">\
+           <span class=\"dot {cls}\">{ic}</span><b>{title}</b>\
+           <span class=\"chip\">{bus}</span>\
+           <span class=\"chip cad\">{cadlab}</span>\
+           <span class=\"cstate {cls}\"{s_title}>{s_word}</span>\
+         </div>\
+         <div class=\"rows\">{rows}</div>{body}{acts}{note}",
+        cls = p.state.cls(),
+        ic = p.state.icon(),
+        title = html_escape(&p.title),
+        bus = p.bus,
+        cadlab = c.cad.label(),
+        rows = rows_html(c, false),
+    )
+}
+
+/// ⭐⭐ 【判断 · 账】那一段的内容（[D-060] 第 2 步）—— `/api/card/<key>?part=chk` 回它 ✓
+///   ⛔ **只有 `card_splits` 为真时才有这一段**（调用方那个判据管着 ✓）
+///   ⭐ 那句小标题是**给人看的**：它得说清"为什么这几行比上面那几行慢" ✓
+///     ⚠️ 秒数**从那一档现取**（`chk_secs`）—— ⛔ 别在文案里手抄一个 5 ✗（改档时会漏这一处）
+pub(crate) fn card_chk(c: &Card) -> String {
+    format!(
+        "<p class=\"chkcap\">判断 · 账 · 每 {} 秒</p><div class=\"rows\">{}</div>",
+        c.cad.chk_secs(),
+        rows_html(c, true)
+    )
+}
+
+/// 一张卡的两段（[D-060] 第 2 步）—— 端点用它说明"要哪一段" ✓
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Part {
+    /// 【现在】（读数 / 卡头 / 按钮 / 说明）—— **不给 `part` 时的默认** ✓
+    Now,
+    /// 【判断 · 账】（[D-060] 第 2 步 · 走慢档 ✓）
+    Chk,
+}
+
+/// 端点**给不了**的两种情形 —— ⚠️ **分开说**（"没这张卡" ≠ "这张卡没有这一段" ✓）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum CardMiss {
+    /// 压根没有这个键的卡
+    NoCard,
+    /// 有这张卡，但它**没有【判断 · 账】那一段**（一行判断都没有 / 卡本身就慢 ✓）
+    NoPart,
+}
+
+/// ⭐⭐ **只渲染一张卡的一段**（[D-060]）—— 给 `/api/card/<key>[?part=chk]` 用。
+///   ⭐ 为什么按"卡"分：① 一张卡自己一个节拍（实时那张 1 秒、状态那张 5 秒 ✓）
+///     ② ⭐ **别的卡不用重传**；第 2 步之后**同一张卡的另一段也不用** ✓
+///   ⛔ 找不到 ⇒ 回 `Err`（调用方**如实说**是哪种找不到 ✓，⛔ 不静默回个空的）
+pub(crate) fn render_one_card(key: &str, part: Part) -> Result<(Cadence, String), CardMiss> {
+    let all = build_cards();
+    let c = all.iter().find(|c| c.key == key).ok_or(CardMiss::NoCard)?;
+    match part {
+        Part::Now => Ok((c.cad, card_now(c))),
+        Part::Chk if card_splits(c) => Ok((c.cad, card_chk(c))),
+        Part::Chk => Err(CardMiss::NoPart),
+    }
 }
 
 /// ⭐ **单独的日志页**（`/log`）—— `Mode::Log` 把 `#live` 的 api 指到 `/api/log`，

@@ -190,7 +190,21 @@ DEADZONE="${CAM_DEADZONE:-0.12}"
 AE_STEPS="${CAM_AE_STEPS:-6}"
 # ⚠️ 曝光上限留余量：参考实现的教训是**曝光超过帧长会把帧时间拉长**
 #    （3500 行悄悄把帧率砍到 15.1 fps）。到顶之后剩下的倍率交给增益。
-EXP_MAX="${CAM_EXP_MAX:-3000}"
+# ── ⭐⭐ 曝光上限：**按【当前档】的帧长取**（[D-061] · 对面回传单第 3 轮 ①）──────────
+#   🧪 真因（他们量出来的，而且**引的是我们自己的注释**）：这里原来是个**常数 3000**，
+#      那是照**全幅档**（2464+36 = **2500 行**）留的余量 ✓ —— 而 [D-055] 之后
+#      「流」跑在 **1080p 档**（帧长只有 1080+686 = **1766 行** ✗）
+#      ⇒ 曝光 3000 **超过帧长** ⇒ 驱动**把帧悄悄拉长** ⇒ 🧪 实测 **16.8 fps**（不是 30 ✗）
+#      （而我们的注释 589 行早写着这个机制 —— **只是那条余量没跟着档一起收** ✓）
+#   ⭐ 正解：上限 = **当前档的帧长 × (1 − 余量)**；帧长 = **档的高 + 该档的消隐**（都现读 ✓）
+#     · "档的高"**我们本来就知道**（`SENSOR_NOW` = 形如 `1920x1080` ✓ 见 `sensor_apply` ✓）
+#     · "该档的消隐"从 sensor 子设备 `vertical_blanking` 现读 ✓（`min=max` ⇒ 拧不动 ✓）
+#   ⚠️ 读不到就**退回常数**并且**说一声**（⛔ 不静默 ✓）
+#   ⭐ 显式给了 `CAM_EXP_MAX` ⇒ 就用它（消费者那条临时处置（`machine.d` 里 `CAM_EXP_MAX=1700`）照旧能走 ✓
+#      —— 但有了这条之后**它可以删掉了** ✓，因为两条路都能拿满 ✓）
+EXP_MAX_CONST="${CAM_EXP_MAX:-}"
+EXP_MARGIN="${CAM_EXP_MARGIN:-0.04}"    # 留 4% 余量（🧪 对面贴边量过：曝光=帧长 ⇒ 27.92 fps ✓ 也是安全的）
+EXP_CAP=""                               # 这一程算出来的上限（空 = 还没算 ✓）
 GAIN_MIN=256          # 256 = 1 倍（这颗传感器的增益是 256 基准）
 GAIN_MAX="${CAM_GAIN_MAX:-30000}"
 
@@ -425,6 +439,43 @@ sensor_fmt_now() {   # ⭐ 从【标准输入】读 `media-ctl -p` 那份 ⇒ �
 #      而软件 AE 刚调好的 exposure/gain 就在里面 ⇒ 白切一次可能把曝光冲掉 ✗
 #      （租约的顺序是：先切档 → 预抓一帧收敛 AE → 起流 ⇒ 起流那一步**绝不能**再碰它 ✓）
 #   ⭐ 用法：每条要开相机的路**自己声明一遍**（`SENSOR_WANT`）⇒ 上一程崩了也不会留怪状态 ✓
+# ⭐ 该 sensor 子设备当前的 `vertical_blanking`（读不到 ⇒ 空）
+#   ⚠️ 先 `media-ctl -e <实体>` 问到**设备节点**（⛔ 别拿实体名去猜 /dev/v4l-subdev 的号 ✗）
+sensor_blanking() {
+    local node
+    sensor_find                       # ⇒ SENSOR_MD / SENSOR_ENT / SENSOR_N（同一个认法 ✓）
+    [ "$SENSOR_N" -eq 1 ] || return 0
+    node=$(media-ctl -d "$SENSOR_MD" -e "$SENSOR_ENT" 2>/dev/null | head -1)
+    [ -n "$node" ] || return 0
+    v4l2-ctl -d "$node" --get-ctrl=vertical_blanking 2>/dev/null | sed 's/.*: *//'
+}
+
+# ⭐⭐ 这一程的曝光上限（[D-061]）—— **按当前档的帧长**，⛔ 不是常数
+#   用法：直接调用 ⇒ 结果在 EXP_CAP 里（⚠️ 别写成 x=$(exp_cap_now)：那样警告会跟着命令替换一起被吞掉 ✓）
+exp_cap_now() {
+    local h blk cap
+    if [ -n "$EXP_MAX_CONST" ]; then EXP_CAP="$EXP_MAX_CONST"; return 0; fi   # 配置显式给了 ⇒ 用它 ✓
+    h="${SENSOR_NOW##*x}"             # `1920x1080` ⇒ 1080 ✓
+    case "$h" in *[!0-9]*|"") h="";; esac
+    if [ -z "$h" ]; then
+        EXP_CAP=3000
+        echo "⚠️ 读不到当前档的高（SENSOR_NOW=${SENSOR_NOW:-空}）⇒ 曝光上限**退回老数 3000**（照全幅档留的 ✓）"
+        return 0
+    fi
+    blk=$(sensor_blanking)
+    case "$blk" in *[!0-9]*|"") blk="";; esac
+    if [ -z "$blk" ]; then
+        EXP_CAP=3000
+        echo "⚠️ 读不到 vertical_blanking ⇒ 曝光上限**退回老数 3000**（照全幅档留的 ✓）"
+        return 0
+    fi
+    cap=$(awk -v h="$h" -v b="$blk" -v m="$EXP_MARGIN" \
+        'BEGIN{ c=(h+b)*(1-m); if (c<1) c=1; printf "%d", int(c) }')
+    EXP_CAP="$cap"
+    echo "  ⭐ 曝光上限：${cap} 行（当前档 ${h} + 消隐 ${blk} = 帧长 $((h + blk)) · 余量 ${EXP_MARGIN}）—— ⛔ 不再是常数 ✓"
+    return 0
+}
+
 sensor_apply() {   # sensor_apply <WxH>（空 = 什么都不切，只把"现在是什么"读出来）
     local want="$1" cur code
     SENSOR_NOW=""; SENSOR_OK=""
@@ -583,13 +634,15 @@ snap() {
     local exp gain bytes mean var step=0 alpha=0.5 pg="" pm="" scan_n="" scan_way=""
     exp=$(v4l2-ctl -d "$DEV" --get-ctrl=exposure 2>/dev/null | sed 's/.*: *//')
     gain=$(v4l2-ctl -d "$DEV" --get-ctrl=gain 2>/dev/null | sed 's/.*: *//')
-    exp="${exp:-$EXP_MAX}"; gain="${gain:-256}"
+    exp_cap_now                      # ⭐ 先按【当前档】算上限（sensor_apply 刚跑过 ⇒ SENSOR_NOW 是新的 ✓）
+    exp="${exp:-$EXP_CAP}"; gain="${gain:-256}"
 
     # ⭐ 噪声顺序：**先把曝光用满**（曝光长 = 噪声小），剩下的倍率才交给增益。
-    #    ⚠️ 但不超过 EXP_MAX —— 曝光超过帧长会让驱动**悄悄拉长帧时间**（掉帧率）。
-    if [ "$exp" -lt "$EXP_MAX" ]; then
-        v4l2-ctl -d "$DEV" --set-ctrl="exposure=$EXP_MAX" >/dev/null 2>&1 || true
-        exp="$EXP_MAX"
+    #    ⚠️⚠️ 但不超过 **`EXP_CAP`（= 当前档的帧长 × (1−余量) ✓ [D-061]）** ——
+    #       曝光超过帧长会让驱动**悄悄拉长帧时间**（🟡 284 行那句注释写的就是这个 ✓）
+    if [ "$exp" -lt "$EXP_CAP" ]; then
+        v4l2-ctl -d "$DEV" --set-ctrl="exposure=$EXP_CAP" >/dev/null 2>&1 || true
+        exp="$EXP_CAP"
     fi
 
     while :; do

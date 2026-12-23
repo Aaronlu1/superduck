@@ -41,6 +41,82 @@ pub enum Group {
     Bus,
 }
 
+/// ⭐⭐ **这张卡该多久刷一次**（[D-060]）—— **每张卡自己声明**，⛔ 不再全页一个数。
+///
+/// ⚠️ 起因（用户 2026-12-21）：*"实时性模块和非实时性模块混在一起，全部用 5 秒刷新"*——
+///    而那个 5 秒当年是照"**没人看那么勤**"定的（电平表 ~1 Hz 就够 ✓），
+///    之后**消费方变了**（「流」那条、电平那条是真有人一直盯着 ✓）= 本仓那句
+///    **"谁消费它，决定它值多少钱"** ✓
+///
+/// ⚠️⚠️ **`Slow` 是默认**，也就是**不声明 = 原来那个 5 秒** ⇒ 这个改动**默认不改任何行为** ✓
+///    （照本仓"新机制默认别改行为"那条 ✓）
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Cadence {
+    /// **实时**（~1 s）：⭐ **看着它动**的那几样 —— 麦克风电平 · IMU 读数 · 舵机位置 · 「流」
+    Live,
+    /// **近实时**（~2 s）：一帧静止图 · 一个距离
+    Near,
+    /// **状态**（~5 s · ⭐ 默认）：判据 / 状态点 / 待机那本账 —— 它们一天都不怎么变 ✓
+    /// ⭐ 它**同时是**【卡内判断段】那一档（`chk_secs` ✓ —— 一个数只有一处定义 ✓）
+    #[default]
+    Slow,
+    /// **静**（不刷）：工具页那种"**别把按钮和日志刷没了**"的地方 ✓（⛔ 目标：`Set`/事件驱动）
+    Off,
+}
+
+impl Cadence {
+    /// ⭐⭐ **【判断 · 账】那一段的档**（[D-060] 第 2 步）—— ⛔ 它**不是**这张卡自己的 `cad`。
+    ///
+    /// ⭐ 就是 `Slow` 那一档（用户 2026-12-22 拍"**慢档 5 秒**"）⇒ **一个数只有一处定义** ✓
+    /// ⚠️ 例外：卡本身是 `Off`（"别把按钮和日志刷没了"那种工具卡）⇒ 判断段也**不刷** ✓
+    ///    （"整张卡都静"是那张卡自己的话，再拆一半出来刷就**自相矛盾** ✓）
+    pub fn chk_secs(self) -> u32 {
+        if self == Cadence::Off {
+            0
+        } else {
+            Cadence::Slow.secs()
+        }
+    }
+
+    /// ⭐⭐ **这张卡值不值得拆两段**（[D-060] 第 2 步）—— **一个判据，渲染和端点都用它** ✓。
+    ///
+    /// ⚠️ 判据是**两档真的不一样**：卡自己的快档 **不比** `Slow` 快 ⇒ 拆开只是
+    ///    **多一次请求、零收益** ⇒ ⛔ 不拆 ✓
+    ///    （🧪 例：`soc`/`accel` 是 `Slow`（5 s）· `Slow` 那一段也是 5 s ⇒ 两档一样 ⇒ 不拆）
+    /// ⚠️ 而且"拆了"还得**真有判断那几行**才算（否则拆出来是个空段 ⇒ 见渲染那侧的 `card_splits`）
+    pub fn splits(self) -> bool {
+        self.secs() > 0 && self.secs() < self.chk_secs()
+    }
+
+    /// 多少秒刷一次（`Off` ⇒ 0 = **不刷** ✓）
+    pub fn secs(self) -> u32 {
+        match self {
+            Cadence::Live => 1,
+            Cadence::Near => 2,
+            Cadence::Slow => 5,
+            Cadence::Off => 0,
+        }
+    }
+    /// 给页面用的机器键（⛔ 别拿中文当键 —— URL 里会认不出来 ✓）
+    pub fn key(self) -> &'static str {
+        match self {
+            Cadence::Live => "live",
+            Cadence::Near => "near",
+            Cadence::Slow => "slow",
+            Cadence::Off => "off",
+        }
+    }
+    /// 给人看的一行（⭐ 要**写在卡头上**：一个数只有一处定义 ⇒ 人也该看得见它在按哪档刷 ✓）
+    pub fn label(self) -> &'static str {
+        match self {
+            Cadence::Live => "实时 ~1 s",
+            Cadence::Near => "~2 s",
+            Cadence::Slow => "~5 s",
+            Cadence::Off => "不刷",
+        }
+    }
+}
+
 impl Group {
     pub const ALL: [Group; 3] = [Group::Soc, Group::Hat, Group::Bus];
 
@@ -83,11 +159,19 @@ pub struct Row {
     pub state: Option<State>,
     /// ⛔ 最多半行，只写"怎么判断对不对"
     pub hint: Option<String>,
+    /// ⭐⭐ **这一行算不算【判断 / 账】**（[D-060] 第 2 步）—— 算 ⇒ 它住在**慢档**那一段里 ✓
+    ///
+    /// ⚠️ 它是**运行时标记**，⛔ **不进契约文本**（见 `to_text` 那段 · 决定记在 [D-063]）：
+    ///    "这一行是不是判断"是**页面这层**的事 —— 和 `Card.live` / `Cadence` 同一类 ✓
+    /// ⭐ 判据（照 `Cadence` 那两个词的定义来）：**"看着它动"的行（读数）⇒ 不是**；
+    ///    **判据 / 状态点 / 账（一天都不怎么变）⇒ 是** ✓
+    /// ⚠️ 默认 `false` = **不算判断** = 留在【现在】那一段 ⇒ **不标就不改行为** ✓
+    pub chk: bool,
 }
 
 impl Row {
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Row {
-        Row { label: label.into(), value: value.into(), state: None, hint: None }
+        Row { label: label.into(), value: value.into(), state: None, hint: None, chk: false }
     }
     pub fn st(mut self, s: State) -> Row {
         self.state = Some(s);
@@ -95,6 +179,11 @@ impl Row {
     }
     pub fn hint(mut self, h: impl Into<String>) -> Row {
         self.hint = Some(h.into());
+        self
+    }
+    /// ⭐ 标成【判断 / 账】（见 `chk` 那段的判据 ✓）
+    pub fn chk(mut self) -> Row {
+        self.chk = true;
         self
     }
 }
@@ -168,6 +257,11 @@ pub fn to_text(p: &Panel) -> String {
     for r in &p.rows {
         // ⭐ 四个字段都写出来（状态/提示可空）—— **产出和解析必须一一对应**。
         //    少了哪个字段，round-trip 那条测试就会红（它已经抓到我一次：hint 被丢了）
+        // ⭐⭐ [D-063] `Row.chk` **故意不写进来**（⛔ 不是漏了）—— 契约管"模块有什么"，
+        //    而"这一行算不算判断"是**页面这层**的事（同 `Cadence` / `Card.live` ✓）。
+        //    ⇒ 契约来源的行**全算【现在】** ✓ · ⏳ 哪天**消费者自己**说"我要按判断分档"
+        //      ⇒ 再加一个**可选**第 5 格（那是**纯加法**：`f.get(4)` 缺了就是 false ✓）
+        //    ⚠️ 反方向（进了契约再撤）是**破坏性**的 ⇒ 拿不准时选可逆的那条 ✓
         s.push_str(&format!(
             "row={}|{}|{}|{}\n",
             r.label,
@@ -246,6 +340,8 @@ pub fn parse(text: &str) -> Option<Panel> {
             "row" => {
                 let f: Vec<&str> = v.split('|').collect();
                 if f.len() >= 2 {
+                    // ⭐ 契约里的行**没有**"是不是判断"这一格 ⇒ `Row::new` 默认 false
+                    //    = **全算【现在】** ✓（这是 [D-063] 选的"甲"，见 `to_text` 那段）
                     let mut r = Row::new(f[0], f[1]);
                     // ⚠️ 空串表示"这一格没有" —— **不能**把空串当成一个状态去查表
                     if let Some(sv) = f.get(2).filter(|x| !x.is_empty()) {
@@ -336,7 +432,8 @@ mod tests {
             rows: vec![
                 Row::new("在 / 问", "10/10").st(State::Good),
                 Row::new("电压", "7.3–7.5 V"),
-                Row::new("ID 20", "pos 2129").st(State::Good).hint("就位"),
+                // ⭐ 这一行**标了"判断"** —— 用来钉住"它**不进契约**"（[D-063] 选的"甲" ✓）
+                Row::new("ID 20", "pos 2129").st(State::Good).hint("就位").chk(),
             ],
             actions: vec![
                 Action::new("🎙 录音", "/rec"),
@@ -366,6 +463,10 @@ mod tests {
         assert_eq!(q.rows[0].state, Some(State::Good));
         assert_eq!(q.rows[1].state, None);
         assert_eq!(q.rows[2].hint.as_deref(), Some("就位"));
+        // ⭐⭐ [D-063] **"是不是判断"不过契约** ⇒ 往返之后必为 false（甲 ✓）——
+        //    下面那条 `chk不进契约…` 是它的**专门那条**；这里顺手把两边都钉住 ✓
+        assert!(p.rows[2].chk, "样板里那一行本来就标了判断 ✓");
+        assert!(!q.rows[2].chk, "判断这个类**不许**走契约往返 ✗");
         assert_eq!(q.actions.len(), 3);
         assert!(q.actions[1].nav, "下载类要认得出是导航");
         assert!(!q.actions[0].nav, "动作类不该被当成导航");
@@ -417,6 +518,46 @@ mod tests {
         let p = parse(t).expect("关键字段都在，就该认");
         assert_eq!(p.rows.len(), 1, "残缺的 row 要丢掉，不能编一个出来");
         assert_eq!(p.state, State::Warning);
+    }
+
+    /// ⭐⭐ [D-063] **"这一行算不算判断"⛔ 不进契约**（甲）—— 这条测试就是**那个决定的钉子**：
+    ///   改了它 = 改了那个决定 ⇒ 得先在 [10-决策日志] 里说清为什么 ✓
+    #[test]
+    fn chk不进契约_契约来源的行全算现在() {
+        let mut p = 假面板();
+        p.rows.push(Row::new("账", "上次的事").chk());
+        let text = to_text(&p);
+        // ① 契约文本里**就是四格**（没有第 5 格）
+        for l in text.lines().filter(|l| l.starts_with("row=")) {
+            let f: Vec<&str> = l["row=".len()..].split('|').collect();
+            assert_eq!(f.len(), 4, "row 的格数变了（契约被改了？）：{l}");
+        }
+        // ② 往返回来 ⇒ **一个判断都不认**（契约来源的行全算【现在】✓）
+        let q = parse(&text).expect("自己产出的东西自己得认");
+        assert!(q.rows.iter().all(|r| !r.chk), "契约来源的行不许带'判断'这个类 ✗");
+        // ③ 没标的行在产出侧也还是 false（默认不改行为 ✓）
+        assert!(!假面板().rows[0].chk);
+        // ④ ⛔ 就算有人手写一条**带第 5 格**的，也不许悄悄变成新语义 ✓
+        //    （"多余的东西别静默升级" —— 真要加那一格，先改契约、再改这里 ✓）
+        let t = "group=hat\ntitle=某某\nstate=good\nrow=甲|乙|good||yes\n";
+        let r = parse(t).expect("关键字段都在，就该认");
+        assert_eq!(r.rows.len(), 1);
+        assert!(!r.rows[0].chk, "第 5 格不许被当成判断 ✗");
+    }
+
+    /// ⭐⭐ [D-060] 第 2 步：判断段**慢一档** —— 慢档的秒数、以及"什么样的卡才值得拆" ✓
+    #[test]
+    fn 判断段要慢一档_两档一样就不拆() {
+        // ⭐ 慢档 = `Slow` 那一档（用户 2026-12-22 拍"慢档 5 秒"）⇒ 一个数只有一处定义 ✓
+        assert_eq!(Cadence::Slow.chk_secs(), Cadence::Slow.secs());
+        assert_eq!(Cadence::Live.chk_secs(), 5);
+        assert_eq!(Cadence::Near.chk_secs(), 5);
+        // ⚠️ 卡本身是【静】⇒ 判断段也静（"整张卡都静"还拆一半出来刷 = 自相矛盾 ✓）
+        assert_eq!(Cadence::Off.chk_secs(), 0);
+        // ⭐ 拆不拆：**卡的快档真的比慢档快**才算（否则只多一次请求、零收益 ✗）
+        assert!(Cadence::Live.splits() && Cadence::Near.splits());
+        assert!(!Cadence::Slow.splits(), "5 s 的卡再拆出 5 s 那一段 = 空转 ✗");
+        assert!(!Cadence::Off.splits(), "整张静就不拆 ✗");
     }
 
     #[test]

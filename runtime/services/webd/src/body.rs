@@ -168,6 +168,12 @@ pub(crate) fn panel_camera() -> Panel {
     let watching = w.as_ref().map(|x| x.state == "watching").unwrap_or(false);
 
     let age = st.as_ref().map(|s| ago_text(s.ts_ms, now_ms())).unwrap_or_default();
+    // ⭐⭐ [D-060] 第 2 步 —— 这张卡（`Near` 2 s）里，哪几行**该慢一档**：
+    //    · 「传感器」= **判据**（认出来的是哪颗 · 不会自己变）⇒ 标 `.chk()` ✓
+    //    · 「上次抓帧」= **账**（上次那回成没成）⇒ 标 `.chk()` ✓（⚠️ 带 age ⇒ 最多滞后 5 秒，认了）
+    //    · 「亮度均值」「画面结构」「增益/曝光」= **这一帧的读数**（换一帧就变）⇒ 留【现在】 ✓
+    //      （⭐ 它们是"这幅画面"的属性 —— 画面是活的（/h264），跟着它一起快 ✓）
+    //    · 「盯着看」= 带"还剩 N 秒" ⇒ **读数**（它慢刷就会**说谎** ✗）⇒ 留【现在】 ✓
     let rows = vec![
         Row::new(
             "传感器",
@@ -187,7 +193,8 @@ pub(crate) fn panel_camera() -> Panel {
             Some(n) => n.clone(),
             None if names.is_empty() => "一个 v4l 节点都没有".into(),
             None => format!("有 {} 个 v4l 节点，但没有匹配的", names.len()),
-        }),
+        })
+        .chk(),
         Row::new(
             "上次抓帧",
             match &st {
@@ -197,7 +204,8 @@ pub(crate) fn panel_camera() -> Panel {
                 Some(s) => format!("{} · {}", s.note, age),
                 None => "—".into(),
             },
-        ),
+        )
+        .chk(),
         Row::new(
             "亮度均值",
             st.as_ref().map(|s| format!("{:.0} / 255", s.mean)).unwrap_or_else(|| "—".into()),
@@ -258,14 +266,12 @@ pub(crate) fn panel_camera() -> Panel {
     //   代价是 HTML 变大：所以图**抽成一半**（640→320）≈ 77 KB → base64 约 103 KB。
     //   ⭐ 而且按帧的时间戳**缓存**：同一帧只编码一次，不是每次刷新都算。
     // ⭐ 这里只描述"**有一张图**（在哪、多大）" —— **怎么显示是渲染层的事**
-    let body = match &st {
-        Some(s) if s.ok == Some(true) && s.w > 0 && s.h > 0 => Some(Body::Image {
-            path: CAM_FRAME.to_string(),
-            w: s.w,
-            h: s.h,
-        }),
-        _ => None,
-    };
+    // ⭐⭐ [D-060] 第 3 步：**这张卡不再是内联的大 BMP 了** —— 画面走【活区】（嵌 /h264 ✓ 真 30 fps）
+    //   ⚠️ 原来是内联 base64 BMP（🧪 半分辨率灰度 ≈77 KB → base64 ≈ **103 KB**/次 ✗）
+    //      ⇒ 这才是它一直只敢 5 秒刷的原因 ✓；活区之后这张卡（vals 那段）只有 ~1.5 KB ✓
+    //   ⭐ 而**静态那张图仍然在**（`/cam.bmp` 那条件照旧 ✓）—— 只是不再往这张卡里塞了 ✓
+    let body: Option<Body> = None;
+    let _ = &st;
 
     Panel {
         group: Group::Hat,
@@ -301,23 +307,32 @@ pub(crate) fn panel_camera() -> Panel {
         // ⚠️ 面板 note 有**硬规矩**（`页面文案不许写成说明书` 那条测试盯着）：
         //    **≤48 字、不许换行** —— 解释一律进 docs/ ✓
         // ⭐ 所以"这张图 5 秒一换、要看流去点那个按钮"只能**挤成一行** ✓
-        note: Some("软件 AE 目标亮度 90；这张图 5 秒一换，要看流点「🎬」".into()),
+        note: Some("画面是活的（嵌 /h264）；要灰度 JPEG 就点那页的开关".into()),
     }
 }
 
 /// ⭐ **加一个模块 = 在 PROVIDERS 里加一行**（见那里的注释）。
 /// 这里只是"把那张表跑一遍"，不再有模块名字。
-pub(crate) fn build_panels() -> Vec<Panel> {
+/// ⭐⭐ **把那张表跑一遍 ⇒ 带出卡**（[D-060]）—— 渲染那层要的是"卡"（面板 + 键 + 节拍 ✓）
+pub(crate) fn build_cards() -> Vec<Card> {
     PROVIDERS
         .iter()
         .filter_map(|src| match src {
-            Source::Builtin(f) => Some(f()),
-            Source::Contract { path, title, group } => Some(
-                fs::read_to_string(path)
+            Source::Builtin { f, key, cad, live } => Some(Card { key: *key, cad: *cad, live: *live, panel: f() }),
+            Source::Contract { path, title, group, key, cad, live } => Some(Card {
+                key: *key,
+                cad: *cad,
+                live: *live,
+                panel: fs::read_to_string(path)
                     .ok()
                     .and_then(|t| contract_parse(&t))
                     .unwrap_or_else(|| missing_panel(title, *group, path)),
-            ),
+            }),
         })
         .collect()
+}
+
+/// ⭐ 老调用点照旧（只想要面板的那些）—— **别让这个改动炸到别处** ✓
+pub(crate) fn build_panels() -> Vec<Panel> {
+    build_cards().into_iter().map(|c| c.panel).collect()
 }

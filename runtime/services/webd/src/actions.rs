@@ -22,6 +22,9 @@ fn back_of(q: &str) -> &'static str {
         "/h264" => "/h264",
         "/stream" => "/stream",
         "/live" => "/live",
+        // ⭐ [D-060] 第 3 步：面板那页也得能当"回去的地方" ——
+        //    这样「看一会儿」按下去**留在面板**（卡里的活区就开始播 ✓ = 对面 §④ 那条 ✓）
+        "/debug" => "/debug",
         _ => "/",
     }
 }
@@ -389,7 +392,7 @@ window.RS_FORCE_MJPEG = {forced};
     respond(s, 200, "text/html; charset=utf-8", &body)
 }
 
-fn cam_token() -> String {
+pub(crate) fn cam_token() -> String {
     // ⚠️⚠️ **要 base64** —— 凭据文件里是 `user:pass`，而 Basic 那一头要的是它的 base64 ✓
     //    🧪 我第一版把**原文**注进了页面 ⇒ 浏览器拿 `?token=k:xxxx` 去问 ⇒ 服务端拼成
     //    `Basic k:xxxx`（不是合法 base64）⇒ **401** ✗
