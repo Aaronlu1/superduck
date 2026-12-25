@@ -9,7 +9,7 @@
 #     ⛔ **消费者不许引用平台** ⇒ 本仓库的 Makefile 里**一个平台路径都不许有**。
 #     ⇒ 所以这里跑的是"**移植进来的 + 本仓库自己写的**"那两类。
 
-.PHONY: help check imported machine syntax clean
+.PHONY: help check imported machine syntax deployed clean
 
 help:  ## 显示所有命令
 	@echo "  ⭐ 开工自检：make check = 三段（移植进来的判据 · 这台机器 · 脚本语法）"
@@ -43,6 +43,9 @@ check: imported machine syntax  ## ⭐ 开工自检（三段：移植进来的�
 	   echo "     ⭐ 要知它落后没有，只有跑：cd ~/train_platform && make check-freshness CONSUMER=~/SuperDuck"; \
 	   echo "     ⭐ 这一行的用处只有一个：把「该去看一眼」放上必经的路（⛔ 它给不出退出码，所以不是判据）"; \
 	 fi
+	@echo "  ℹ️ 板子那边（⭐ 同一条理由：放上必经的路）："
+	@echo "     BOARD=<ip> make deployed   ← ⭐ 判据：板上跑的就是我要的那一版吗（要板子在线）"
+	@echo "     make where / make drift    ← ⚠️ 提示：该烧哪张卡 · 板上多了什么（⛔ 它们故意不给退出码）"
 #
 # ⚠️⚠️ **为什么要有这段 ℹ️**（🧪 2026-12-16 · 同行指出的一条更通用的推论）：
 #    ⭐ **"只要那个目标不在 `make check` 里，就没人会发现它烂"** ——
@@ -140,6 +143,20 @@ syntax:  ## ③ 脚本语法（⚠️ 那 48 个 .sh 全在 runtime/ —— 本�
 #    ⭐⭐ **一句话的判据**：**语法判据只拦得住"解析不了"的那一类** ——
 #       "**解析得了、但跑不了**"的（`[[` · 双引号里成对的反引号会被真执行）**原理上不归它管**，
 #       归引号纪律（见 `cmemory/01-准则` §四），⛔ 别指望这一段替你兜。
+
+deployed:  ## ⭐ 判据：板上跑的就是我要的那一版吗（要板子在线 · ⚠️ 故意不在 make check 里）
+#
+# ⭐ 为什么它是一段判据，而 `make where` / `make drift` 只是提示：
+#    OTA 的账只有一条 —— 「谁，在什么时候，把哪一版写进去了」。
+#    ⛔ 而这条账原来缺最后半句：`/etc/radxa-platform-release` 的 BIN_* **只在组镜像时写**，
+#       场景包不含它、OTA 也不更新它 ⇒ **OTA 之后那个戳必然过期**（🧪 上游 verify-card.sh:66-93 自己记着）。
+#    ⇒ 这个脚本**不看戳，看实物**：比【正在跑的机器】↔ `cache/prebuilt/`（口径同上游 check-image 的 sha 前 12 位）。
+#    详见 [docs/OTA-设计.md](docs/OTA-设计.md) §二 性质 1 与 §三·甲。
+#
+# ⚠️ **为什么它不进 `make check`**：板子不在线是**常态**（现在就在外借）——
+#    进了就会把开工自检永久染红，那正是 [D-010](cmemory/10-决策日志.md) 那条取舍（同 check-freshness）。
+#    ⇒ 所以它的位置是这里 + `make check` 末尾那一行 ℹ️ 指针（指针长在必经的路上 ✓）。
+	@BOARD="$(BOARD)" python3 -I tools/check-deployed.py $(ARGS)
 
 ports:  ## ℹ️ 台账现状（不是判据，是给人看的）
 	@awk '/^max_changed_lines:/{lim=$$2} /^  - component:/{c=$$3} /^    commit:/{s=$$2} /^    changed_lines:/{n=$$2} /^    kind:/{printf "    %-10s %-8s 改 %s 行  <- %s\n", c, $$2, n, s; t+=n; k++} END{printf "  ── %d 件 · Σ changed_lines = %d · 上限 %s\n", k, t, lim}' ported/ledger.yaml
